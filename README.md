@@ -137,7 +137,7 @@ This flow was run on the test machine with the release build.
 Measured on the release build on the test machine:
 
 - Windows 11 Home 10.0.26300, single display 2560×1440 at 100% scaling.
-- AMD Ryzen 5 7530U (6 cores, 12 logical processors), 15.2 GB RAM.
+- AMD Ryzen 5 7535H (6 cores, 12 logical processors), 15.2 GB RAM.
 
 | Metric | Value | How it was measured |
 |---|---|---|
