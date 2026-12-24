@@ -219,8 +219,15 @@ Other paths:
 - `assets/` — bundled wallpaper (`wallpaper.webp`), `caelestia-logo.svg`, `dino.png`, and the fonts `GoogleSansFlex.ttf` and `MaterialSymbolsRounded.ttf` with their license files.
 - `docs/screenshots/` — the real screenshots used in this README.
 - `docs/architecture.md` — how the pieces fit together.
+- `site/` — the static project website (see below).
 
 Total: about 17,900 lines of Rust in 9 crates. Dependencies: `windows` 0.52, `serde`, `serde_json`, `image`, `winreg`. No webview, browser engine, scripting runtime or Python.
+
+## Website
+
+A static landing page for the project lives in [`site/`](site/). It has no framework and no build step: it is `index.html`, `styles.css`, `app.js` and a small `assets/` folder. The page uses the same palette as the shell (Caelestia default dark scheme), the bundled wallpaper, the logo mark and a subset of Google Sans Flex, with real screenshots from `docs/screenshots/`.
+
+To host it on Cloudflare Pages, connect this repository with the framework preset `None`, an empty build command and build output directory `site`; or upload the `site` folder directly (`npx wrangler pages deploy site --project-name caelestia4win`). Editing notes, asset rebuild commands and the full deployment steps are in [`site/README.md`](site/README.md).
 
 ## License
 
