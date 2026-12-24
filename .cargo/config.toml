@@ -1,0 +1,6 @@
+# The GNU target is supported as a no-admin fallback for machines without the
+# MSVC Build Tools. rust-lld and the self-contained mingw import libraries ship
+# with the Rust GNU toolchain, so no separate C toolchain is required.
+[target.x86_64-pc-windows-gnu]
+linker = "rust-lld"
+rustflags = ["-C", "link-self-contained=yes"]

@@ -1,0 +1,28 @@
+[package]
+name = "caelestia4win"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "caelestia4win"
+path = "src/main.rs"
+
+[[bin]]
+name = "caelestia4win-watchdog"
+path = "src/bin/caelestia4win-watchdog.rs"
+
+[dependencies]
+shell-core = { path = "../shell-core" }
+shell-renderer = { path = "../shell-renderer" }
+shell-services = { path = "../shell-services" }
+shell-windows = { path = "../shell-windows" }
+shell-panels = { path = "../shell-panels" }
+shell-settings = { path = "../shell-settings" }
+shell-plugins = { path = "../shell-plugins" }
+shell-installer = { path = "../shell-installer" }
+serde.workspace = true
+serde_json.workspace = true
+windows.workspace = true
+image.workspace = true
+winreg.workspace = true
