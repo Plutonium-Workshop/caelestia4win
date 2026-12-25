@@ -56,6 +56,7 @@ pub struct Config {
     pub integrations: IntegrationsConfig,
     pub calendar: CalendarConfig,
     pub nexus: NexusConfig,
+    pub tiling: TilingConfig,
 }
 
 impl Default for Config {
@@ -86,6 +87,89 @@ impl Default for Config {
             integrations: IntegrationsConfig::default(),
             calendar: CalendarConfig::default(),
             nexus: NexusConfig::default(),
+            tiling: TilingConfig::default(),
+        }
+    }
+}
+
+/// Layout used by the Hyprland-style tiling window manager.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TilingLayout {
+    Dwindle,
+    Master,
+    Monocle,
+}
+
+impl TilingLayout {
+    pub const ALL: [TilingLayout; 3] = [TilingLayout::Dwindle, TilingLayout::Master, TilingLayout::Monocle];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            TilingLayout::Dwindle => "dwindle",
+            TilingLayout::Master => "master",
+            TilingLayout::Monocle => "monocle",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TilingLayout::Dwindle => "Dwindle",
+            TilingLayout::Master => "Master",
+            TilingLayout::Monocle => "Monocle",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Self {
+        match id {
+            "master" => TilingLayout::Master,
+            "monocle" => TilingLayout::Monocle,
+            _ => TilingLayout::Dwindle,
+        }
+    }
+}
+
+/// Hyprland-style tiling window manager and work-area reservation.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TilingConfig {
+    /// Tile normal app windows inside the work area.
+    pub enabled: bool,
+    pub layout: TilingLayout,
+    /// Gap between tiles, in logical pixels.
+    pub gaps_in: f32,
+    /// Gap between the work area and the monitor edge / reserved strips.
+    pub gaps_out: f32,
+    /// Share of the work area given to the master column (0.25..0.8).
+    pub mfact: f32,
+    pub reserve_bar: bool,
+    pub reserve_dock: bool,
+    /// Shrink the work area while the sidebar is open so tiled and maximized
+    /// windows sit beside it instead of under it.
+    pub reserve_sidebar: bool,
+    /// Register the window manager hotkeys (Ctrl+Alt+Shift + ...).
+    pub hotkeys: bool,
+    /// Windows whose exe name, class or title contains one of these texts stay
+    /// floating (not tiled).
+    pub float_rules: Vec<String>,
+    /// Windows matching one of these texts are never touched.
+    pub ignore_rules: Vec<String>,
+}
+
+impl Default for TilingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            layout: TilingLayout::Dwindle,
+            gaps_in: 6.0,
+            gaps_out: 10.0,
+            mfact: 0.55,
+            reserve_bar: true,
+            reserve_dock: true,
+            reserve_sidebar: true,
+            hotkeys: true,
+            float_rules: Vec::new(),
+            ignore_rules: Vec::new(),
         }
     }
 }
@@ -605,6 +689,14 @@ impl Config {
             w.y = w.y.min(1.0 - w.h);
         }
         self.shortcuts.custom.truncate(10);
+        self.tiling.gaps_in = self.tiling.gaps_in.clamp(0.0, 24.0);
+        self.tiling.gaps_out = self.tiling.gaps_out.clamp(0.0, 40.0);
+        self.tiling.mfact = self.tiling.mfact.clamp(0.25, 0.8);
+        for r in self.tiling.float_rules.iter_mut().chain(self.tiling.ignore_rules.iter_mut()) {
+            *r = r.trim().to_string();
+        }
+        self.tiling.float_rules.retain(|r| !r.is_empty());
+        self.tiling.ignore_rules.retain(|r| !r.is_empty());
         // Deduplicate lists.
         for list in [
             &mut self.launcher.favorites,

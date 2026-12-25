@@ -21,6 +21,27 @@ pub const HK_PANIC_RESTORE: i32 = 11;
 pub const HK_CUSTOM_BASE: i32 = 100;
 pub const HK_EMOJI: i32 = 12;
 
+// Hyprland-style window manager hotkeys (Ctrl+Alt+Shift + ...).
+pub const HK_TILE_FOCUS_LEFT: i32 = 20;
+pub const HK_TILE_FOCUS_RIGHT: i32 = 21;
+pub const HK_TILE_FOCUS_UP: i32 = 22;
+pub const HK_TILE_FOCUS_DOWN: i32 = 23;
+pub const HK_TILE_SWAP_LEFT: i32 = 24;
+pub const HK_TILE_SWAP_RIGHT: i32 = 25;
+pub const HK_TILE_SWAP_UP: i32 = 26;
+pub const HK_TILE_SWAP_DOWN: i32 = 27;
+pub const HK_TILE_FLOAT: i32 = 28;
+pub const HK_TILE_FULLSCREEN: i32 = 29;
+pub const HK_TILE_CLOSE: i32 = 30;
+pub const HK_TILE_LAYOUT: i32 = 31;
+
+#[rustfmt::skip]
+pub const TILING_HOTKEY_IDS: [i32; 12] = [
+    HK_TILE_FOCUS_LEFT, HK_TILE_FOCUS_RIGHT, HK_TILE_FOCUS_UP, HK_TILE_FOCUS_DOWN,
+    HK_TILE_SWAP_LEFT, HK_TILE_SWAP_RIGHT, HK_TILE_SWAP_UP, HK_TILE_SWAP_DOWN,
+    HK_TILE_FLOAT, HK_TILE_FULLSCREEN, HK_TILE_CLOSE, HK_TILE_LAYOUT,
+];
+
 pub const VK_SPACE: u32 = 0x20;
 pub const VK_S: u32 = 0x53;
 pub const VK_D: u32 = 0x44;
@@ -69,6 +90,9 @@ pub fn unregister_all() {
     for i in 0..10 {
         unregister(HK_CUSTOM_BASE + i);
     }
+    for id in TILING_HOTKEY_IDS {
+        unregister(id);
+    }
 }
 
 /// Registers the standard Caelestia for Windows shortcut set. Returns the IDs
@@ -97,6 +121,33 @@ pub fn register_defaults() -> Vec<i32> {
     ok
 }
 
+/// Registers the window manager hotkeys. Left/right/up/down arrows focus the
+/// window in that direction; H/J/K/L swap with the neighbour on that side;
+/// V floats, F maximizes/restores, Q closes and C cycles the layout.
+pub fn register_tiling() -> Vec<i32> {
+    let list: [(i32, u32); 12] = [
+        (HK_TILE_FOCUS_LEFT, 0x25),
+        (HK_TILE_FOCUS_RIGHT, 0x27),
+        (HK_TILE_FOCUS_UP, 0x26),
+        (HK_TILE_FOCUS_DOWN, 0x28),
+        (HK_TILE_SWAP_LEFT, 0x48),  // H
+        (HK_TILE_SWAP_RIGHT, 0x4C), // L
+        (HK_TILE_SWAP_UP, 0x4B),    // K
+        (HK_TILE_SWAP_DOWN, 0x4A),  // J
+        (HK_TILE_FLOAT, 0x56),      // V
+        (HK_TILE_FULLSCREEN, 0x46), // F
+        (HK_TILE_CLOSE, 0x51),      // Q
+        (HK_TILE_LAYOUT, 0x43),     // C
+    ];
+    let mut ok = Vec::new();
+    for (id, vk) in list {
+        if register(id, true, true, true, false, vk) {
+            ok.push(id);
+        }
+    }
+    ok
+}
+
 /// Human-readable shortcut table for Nexus and docs.
 pub fn shortcut_list() -> Vec<(&'static str, &'static str)> {
     vec![
@@ -112,6 +163,12 @@ pub fn shortcut_list() -> Vec<(&'static str, &'static str)> {
         ("Ctrl+Alt+Up/Down", "Volume up / down (with OSD)"),
         ("Ctrl+Alt+0..9", "Custom shortcuts"),
         ("Ctrl+Alt+Shift+R", "Emergency: restore taskbar and exit shell"),
+        ("Ctrl+Alt+Shift+Arrows", "Tiling: focus the window in that direction"),
+        ("Ctrl+Alt+Shift+H/J/K/L", "Tiling: swap focused window left/down/up/right"),
+        ("Ctrl+Alt+Shift+V", "Tiling: toggle the focused window between tiled and floating"),
+        ("Ctrl+Alt+Shift+F", "Tiling: maximize or restore the focused window"),
+        ("Ctrl+Alt+Shift+Q", "Tiling: close the focused window"),
+        ("Ctrl+Alt+Shift+C", "Tiling: cycle layout (dwindle, master, monocle)"),
     ]
 }
 

@@ -9,6 +9,7 @@ pub mod display;
 pub mod hotkeys;
 pub mod shell;
 pub mod system;
+pub mod tiling;
 pub mod util;
 pub mod window;
 

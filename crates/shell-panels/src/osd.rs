@@ -2,6 +2,13 @@
 
 use crate::*;
 
+/// Slider card width: a 30 px slider plus Caelestia's 16 px padding per side.
+pub const OSD_W: f32 = 62.0;
+/// Slider card height: a 150 px slider plus 16 px padding top and bottom.
+pub const OSD_H: f32 = 182.0;
+/// Distance between the slider card and the bottom of the screen.
+pub const OSD_BOTTOM_GAP: f32 = 110.0;
+
 pub fn draw_osd(c: &mut Canvas, data: &AppData, ui: &UiState) {
     let skin = Skin::new(data);
     let w = c.g.width;
@@ -10,31 +17,46 @@ pub fn draw_osd(c: &mut Canvas, data: &AppData, ui: &UiState) {
         draw_toast(c, data, ui, &skin, w, h);
         return;
     }
-    // Vertical Caelestia slider card.
-    c.card(&skin, Rect::new(0.0, 0.0, w, h), 42.0, skin.panel());
-    let cx = w * 0.5;
-    let (icon, value, min, max, sid, label, active_color) = match &ui.osd_kind {
+    // Caelestia FilledSlider: thick pill track, fill in `secondary`, and a
+    // circular `inverseSurface` handle that shows the value while moving.
+    let (icon, value, min, max, sid, muted) = match &ui.osd_kind {
         OsdKind::Brightness => {
             let v = data.brightness.clamp(15.0, 100.0);
             let ic = if v < 40.0 { "brightness_low" } else if v < 75.0 { "brightness_6" } else { "brightness_high" };
-            (ic, v, 15.0, 100.0, SliderId::Brightness, "Brightness", skin.primary())
+            (ic, v, 15.0, 100.0, SliderId::Brightness, false)
         }
         _ => {
             let muted = data.audio.muted;
             let v = if muted { 0.0 } else { data.audio.volume * 100.0 };
             let ic = if muted || v <= 0.5 { "volume_off" } else if v < 50.0 { "volume_down" } else { "volume_up" };
-            (ic, v, 0.0, 100.0, SliderId::Volume, "Volume", if muted { skin.variant() } else { skin.primary() })
+            (ic, v, 0.0, 100.0, SliderId::Volume, muted)
         }
     };
-    c.g.fill_circle(cx, 44.0, 22.0, skin.card_highest());
-    c.g.icon(icon, Rect::new(cx - 22.0, 22.0, 44.0, 44.0), 26.0, active_color);
-    c.slider(&skin, "osd.slider", Rect::new(cx - 22.0, 78.0, 44.0, 118.0), sid, value, min, max, true);
-    let text = match ui.osd_kind {
-        OsdKind::Volume if data.audio.muted => "Muted".to_string(),
-        _ => format!("{:.0}%", value),
-    };
-    c.g.text(&text, Rect::new(4.0, 200.0, w - 8.0, 22.0), &skin.ts(15.0, 700, skin.on()).align(HAlign::Center));
-    c.g.text(label, Rect::new(4.0, 222.0, w - 8.0, 16.0), &skin.ts(10.0, 500, skin.variant()).align(HAlign::Center));
+    c.card(&skin, Rect::new(0.0, 0.0, w, h), skin.r(28.0), skin.panel());
+
+    let tw = skin.tokens.osd_slider_width.clamp(24.0, 40.0);
+    let th = skin.tokens.osd_slider_height.max(100.0);
+    let track = Rect::new((w - tw) * 0.5, (h - th) * 0.5, tw, th);
+    let t = ((value - min) / (max - min).max(1e-6)).clamp(0.0, 1.0);
+    let r = tw * 0.5;
+    let ky = track.y + (1.0 - t) * (th - tw) + r;
+    c.g.fill_round(track, r, skin.palette.surface_container_high.with_alpha(0.95));
+    // Fill from the handle centre down to the bottom of the track.
+    let fh = (track.bottom() - ky).max(0.0);
+    if fh > 0.5 {
+        c.g.fill_round(Rect::new(track.x, ky, tw, fh), r, skin.palette.secondary);
+    }
+    c.slider_hit(track, sid, min, max, value);
+    // Handle.
+    c.g.fill_circle(track.cx(), ky, r, skin.palette.inverse_surface);
+    if ui.osd_dragging {
+        let txt = format!("{value:.0}");
+        c.g.text(&txt, Rect::new(track.cx() - r, ky - 9.0, tw, 18.0), &skin.ts(11.0, 600, skin.palette.inverse_on_surface).align(HAlign::Center));
+    } else {
+        let s = 20.0;
+        let col = if muted { skin.palette.inverse_on_surface.with_alpha(0.75) } else { skin.palette.inverse_on_surface };
+        c.g.icon(icon, Rect::new(track.cx() - s * 0.5, ky - s * 0.5, s, s), s, col);
+    }
 }
 
 fn draw_toast(c: &mut Canvas, data: &AppData, ui: &UiState, skin: &Skin, w: f32, h: f32) {

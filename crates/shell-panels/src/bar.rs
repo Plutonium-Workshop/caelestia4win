@@ -29,36 +29,53 @@ fn draw_vertical(c: &mut Canvas, data: &AppData, _ui: &UiState, skin: &Skin, _po
     let w = c.g.width;
     let h = c.g.height;
     let cx = w * 0.5;
-    let bw = 38.0;
+    // Caelestia's bar is a 58 px pill with a 40 px inner column.
+    let iw = skin.tokens.bar_inner_width.clamp(32.0, 48.0);
+    let bw = iw - 4.0;
     let bx = cx - bw * 0.5;
     let mut top = 10.0f32;
     let mut bottom = h - 10.0;
+    // Neutral `surfaceContainer` pill rails, as used for workspaces and status icons.
+    let rail_fill = skin.card();
+    let rail_radius = |width: f32| skin.tokens.r_full.min(width * 0.5);
 
     // --- top group ---------------------------------------------------------
     if data.config.bar.show_logo {
-        let r = Rect::new(cx - 20.0, top, 40.0, 40.0);
+        let r = Rect::new(bx, top, bw, 38.0);
         let id = "bar.logo";
         let hover = c.hover(id);
-        c.g.gradient_round(r, 20.0, skin.primary().mix(Color::WHITE, 0.10 * hover), skin.palette.primary_container.mix(skin.primary(), 0.3), false);
-        c.g.icon("nights_stay", r, 24.0, skin.on_primary());
+        // Bare logo mark in `primary`, no badge behind it.
+        c.g.icon("dark_mode", Rect::new(cx - 15.0, top + 4.0, 30.0, 30.0), 26.0, skin.primary().mix(skin.on(), 0.35 * hover));
         c.hit(id, r, Action::TogglePanel(Panel::Launcher));
-        top += 44.0;
+        top += 42.0;
     }
     if data.config.bar.show_workspaces && !data.workspaces.is_empty() {
-        for ws in &data.workspaces {
-            let r = Rect::new(bx, top, bw, 20.0);
+        // Workspaces live in a pill rail: a rounded shape for the focused
+        // workspace, a square for occupied ones and a small circle for empty ones.
+        let cell_h = 32.0;
+        let cell_gap = 4.0;
+        let pad = 4.0;
+        let n = data.workspaces.len();
+        let rail_h = pad * 2.0 + n as f32 * cell_h + (n.saturating_sub(1)) as f32 * cell_gap;
+        let rail = Rect::new(bx, top, bw, rail_h);
+        c.g.fill_round(rail, rail_radius(bw), rail_fill);
+        for (i, ws) in data.workspaces.iter().enumerate() {
+            let cell = Rect::new(bx + 2.0, top + pad + i as f32 * (cell_h + cell_gap), bw - 4.0, cell_h);
             let id = format!("bar.ws.{}", ws.index);
             let hv = c.hover(&id);
             if ws.active {
-                c.g.fill_round(Rect::new(cx - 12.0, r.cy() - 4.0, 24.0, 8.0), 4.0, skin.primary());
+                let sz = cell_h * 0.68 + 2.0 * hv;
+                c.g.fill_round(Rect::new(cx - sz * 0.5, cell.cy() - sz * 0.5, sz, sz), sz * 0.32, skin.on());
+            } else if ws.window_count > 0 {
+                let sz = cell_h / 3.0 * (1.0 + 0.22 * hv);
+                c.g.fill_round(Rect::new(cx - sz * 0.5, cell.cy() - sz * 0.5, sz, sz), sz * 0.22, skin.on());
             } else {
-                let rad = 3.5 + hv * 1.0 + if ws.window_count > 0 { 0.8 } else { 0.0 };
-                c.g.fill_circle(cx, r.cy(), rad, skin.variant().with_alpha(0.55 + 0.35 * hv));
+                let rad = cell_h / 8.0 * (1.0 + 0.22 * hv);
+                c.g.fill_circle(cx, cell.cy(), rad, skin.palette.outline_variant.mix(skin.on(), 0.35 * hv));
             }
-            c.hit(&id, r, Action::WorkspaceSwitch(ws.index));
-            top += 22.0;
+            c.hit(&id, cell, Action::WorkspaceSwitch(ws.index));
         }
-        top += 2.0;
+        top += rail_h + 6.0;
     }
     if data.config.bar.show_active_window {
         if let Some(win) = foreground_window(data) {
@@ -93,40 +110,77 @@ fn draw_vertical(c: &mut Canvas, data: &AppData, _ui: &UiState, skin: &Skin, _po
     }
 
     // --- bottom group (placed upward) --------------------------------------
+    // Order from the bottom matches Caelestia: power, status icons, clock, ….
     if data.config.bar.show_power {
-        bottom -= 36.0;
-        let r = Rect::new(bx, bottom, bw, 36.0);
+        bottom -= 34.0;
+        let r = Rect::new(bx, bottom, bw, 34.0);
         let id = "bar.power";
         let hv = c.hover(id);
         if hv > 0.01 {
-            c.g.fill_round(r, 18.0, skin.palette.error.with_alpha(0.16 * hv));
+            c.g.fill_round(r, 17.0, skin.palette.on_surface.with_alpha(0.08 * hv));
         }
-        c.g.icon("power_settings_new", r, 22.0, skin.variant().mix(skin.palette.error, hv));
+        // The power glyph is always `error` coloured, as in Caelestia.
+        c.g.icon("power_settings_new", Rect::new(cx - 11.0, r.cy() - 11.0, 22.0, 22.0), 20.0, skin.palette.error);
         c.hit(id, r, Action::TogglePanel(Panel::Session));
-        bottom -= 4.0;
+        bottom -= 6.0;
+    }
+    if data.config.bar.show_status_icons {
+        let icon_net = if data.network.online { if data.network.wifi_ssid.is_empty() { "lan" } else { "wifi" } } else { "wifi_off" };
+        let icon_vol = if data.audio.muted || data.audio.volume <= 0.001 { "volume_off" } else if data.audio.volume < 0.5 { "volume_down" } else { "volume_up" };
+        let items: Vec<(&str, &str, Action)> = vec![
+            (icon_net, "bar.net", Action::SetSidebarTab(SidebarTab::Controls)),
+            (icon_vol, "bar.vol", Action::ToggleMute),
+        ];
+        let cell_h = 28.0;
+        let cell_gap = 4.0;
+        let pad = 8.0;
+        let rail_h = pad * 2.0 + items.len() as f32 * cell_h + (items.len().saturating_sub(1)) as f32 * cell_gap;
+        bottom -= rail_h;
+        let rail = Rect::new(bx, bottom, bw, rail_h);
+        c.g.fill_round(rail, rail_radius(bw), rail_fill);
+        for (i, (icon, id, act)) in items.iter().enumerate() {
+            let r = Rect::new(bx + 2.0, bottom + pad + i as f32 * (cell_h + cell_gap), bw - 4.0, cell_h);
+            let hv = c.hover(id);
+            if hv > 0.01 {
+                c.g.fill_round(r, 12.0, skin.palette.on_surface.with_alpha(0.10 * hv));
+            }
+            // Status icons use `secondary`, like Caelestia's StatusIcons.
+            c.g.icon(icon, Rect::new(cx - 12.0, r.cy() - 12.0, 24.0, 24.0), 20.0, skin.palette.secondary.mix(skin.on(), hv));
+            c.hit(id, r, act.clone());
+        }
+        bottom -= 6.0;
     }
     if data.config.bar.show_clock {
-        bottom -= 44.0;
-        let r = Rect::new(bx, bottom, bw, 44.0);
+        let clock = &data.clock;
+        let secs = data.config.appearance.show_seconds;
+        let h24 = data.config.appearance.clock_24h;
+        let ch = if secs { 94.0 } else { 80.0 };
+        bottom -= ch;
+        let r = Rect::new(bx, bottom, bw, ch);
         let id = "bar.clock";
         let hv = c.hover(id);
         if hv > 0.01 {
-            c.g.fill_round(r, 12.0, skin.palette.on_surface.with_alpha(0.08 * hv));
+            c.g.fill_round(r, 14.0, skin.palette.on_surface.with_alpha(0.08 * hv));
         }
-        let clock = &data.clock;
-        let time_str = if data.config.appearance.show_seconds { clock.time_hms(data.config.appearance.clock_24h) } else { clock.time_hm(data.config.appearance.clock_24h) };
-        if data.config.appearance.show_seconds {
-            c.g.text(&time_str, Rect::new(bx, bottom + 4.0, bw, 16.0), &skin.ts(11.0, 600, skin.on()).align(HAlign::Center));
-        } else if data.config.appearance.clock_24h {
-            // Caelestia's stacked hour / minute clock.
-            c.g.text(&clock.time_hour(true), Rect::new(bx, bottom + 1.0, bw, 22.0), &skin.ts(16.0, 700, skin.on()).align(HAlign::Center));
-            c.g.text(&clock.time_minute(), Rect::new(bx, bottom + 20.0, bw, 20.0), &skin.ts(13.0, 500, skin.variant()).align(HAlign::Center));
-        } else {
-            c.g.text(&format!("{} {}", clock.time_hour(false), clock.ampm()), Rect::new(bx, bottom + 1.0, bw, 22.0), &skin.ts(14.0, 700, skin.on()).align(HAlign::Center));
-            c.g.text(&clock.time_minute(), Rect::new(bx, bottom + 20.0, bw, 20.0), &skin.ts(13.0, 500, skin.variant()).align(HAlign::Center));
+        // Caelestia bar clock: stacked date and time in `tertiary`.
+        let tc = skin.palette.tertiary;
+        let mut y = bottom + 5.0;
+        c.g.text(clock.weekday_short(), Rect::new(bx, y, bw, 12.0), &skin.ts(9.0, 600, tc.with_alpha(0.8)).align(HAlign::Center));
+        y += 12.0;
+        c.g.text(&clock.day.to_string(), Rect::new(bx, y, bw, 18.0), &skin.ts(13.5, 700, tc).align(HAlign::Center));
+        y += 17.0;
+        c.g.fill_rect(Rect::new(bx + 5.0, y + 3.0, bw - 10.0, 1.0), skin.palette.outline_variant);
+        y += 7.0;
+        let hour_txt = if h24 { clock.time_hour(true) } else { clock.time_hour(false) };
+        c.g.text(&hour_txt, Rect::new(bx, y, bw, 21.0), &skin.ts(15.5, 700, tc).align(HAlign::Center));
+        y += 19.0;
+        c.g.text(&clock.time_minute(), Rect::new(bx, y, bw, 18.0), &skin.ts(13.0, 500, tc.with_alpha(0.85)).align(HAlign::Center));
+        y += 16.0;
+        if secs {
+            c.g.text(&pad2(clock.second), Rect::new(bx, y, bw, 15.0), &skin.ts(10.5, 500, tc.with_alpha(0.7)).align(HAlign::Center));
         }
         c.hit(id, r, Action::OpenPanel(Panel::Dashboard));
-        bottom -= 2.0;
+        bottom -= 3.0;
     }
     if let Some(wx) = &data.weather {
         if data.config.weather.enabled && bottom - top > 120.0 {
@@ -137,41 +191,30 @@ fn draw_vertical(c: &mut Canvas, data: &AppData, _ui: &UiState, skin: &Skin, _po
             if hv > 0.01 {
                 c.g.fill_round(r, 11.0, skin.palette.on_surface.with_alpha(0.08 * hv));
             }
-            c.g.icon(fmt::weather_icon(wx.code), Rect::new(cx - 10.0, bottom + 0.0, 20.0, 18.0), 18.0, skin.primary());
+            c.g.icon(fmt::weather_icon(wx.code), Rect::new(cx - 11.0, bottom + 0.0, 22.0, 20.0), 18.0, skin.primary());
             c.g.text(&data.temp_short(wx.temperature_c), Rect::new(bx, bottom + 17.0, bw, 15.0), &skin.ts(10.5, 600, skin.variant()).align(HAlign::Center));
             c.hit(id, r, Action::OpenPanel(Panel::Dashboard));
             bottom -= 2.0;
         }
     }
-    if data.config.bar.show_status_icons {
-        let icon_net = if data.network.online { if data.network.wifi_ssid.is_empty() { "lan" } else { "wifi" } } else { "wifi_off" };
-        let icon_vol = if data.audio.muted || data.audio.volume <= 0.001 { "volume_off" } else if data.audio.volume < 0.5 { "volume_down" } else { "volume_up" };
-        let items: Vec<(&str, &str, Action)> = vec![
-            (icon_net, "bar.net", Action::SetSidebarTab(SidebarTab::Controls)),
-            (icon_vol, "bar.vol", Action::ToggleMute),
-        ];
-        for (icon, id, act) in items {
-            bottom -= 34.0;
-            let r = Rect::new(bx, bottom, bw, 34.0);
-            let hv = c.hover(id);
-            if hv > 0.01 {
-                c.g.fill_round(r, 11.0, skin.palette.on_surface.with_alpha(0.10 * hv));
-            }
-            c.g.icon(icon, r, 21.0, skin.variant().mix(skin.on(), hv));
-            c.hit(id, r, act);
-            bottom -= 1.0;
+    if data.config.bar.show_battery && data.metrics.battery.present && bottom - top > 60.0 {
+        bottom -= 30.0;
+        let bat = &data.metrics.battery;
+        let id = "bar.battery";
+        let r = Rect::new(bx, bottom, bw, 30.0);
+        let hv = c.hover(id);
+        if hv > 0.01 {
+            c.g.fill_round(r, 11.0, skin.palette.on_surface.with_alpha(0.08 * hv));
         }
+        let icon = if bat.charging { "battery_charging_full" } else if bat.percent > 80 { "battery_full" } else if bat.percent > 50 { "battery_5_bar" } else if bat.percent > 20 { "battery_3_bar" } else { "battery_alert" };
+        let col = if bat.percent <= 20 && !bat.charging { skin.palette.error } else { skin.variant() };
+        c.g.icon(icon, Rect::new(cx - 15.0, bottom + 2.0, 30.0, 20.0), 19.0, skin.palette.secondary);
+        c.g.text(&format!("{}%", bat.percent), Rect::new(bx, bottom + 18.0, bw, 12.0), &skin.ts(9.0, 600, col).align(HAlign::Center));
+        bottom -= 2.0;
     }
     if data.config.bar.show_tools && bottom - top > 200.0 {
         let perf_tab = data.config.dashboard.tabs.iter().position(|t| t == "performance").unwrap_or(2);
-        let items: Vec<(&str, &str, Action, bool)> = vec![
-            ("space_dashboard", "bar.dashboard", Action::OpenPanel(Panel::Dashboard), false),
-            ("window", "bar.overview", Action::TogglePanel(Panel::Overview), false),
-            ("content_paste", "bar.clip", Action::SetSidebarTab(SidebarTab::Clipboard), false),
-            ("mood", "bar.emoji", Action::OpenPanel(Panel::Emoji), false),
-            ("monitoring", "bar.res", Action::DashboardTab(perf_tab), false),
-        ];
-        // Resource bars are drawn as a compact tile first.
+        // Resource bars are drawn as a compact tile first (lowest in the group).
         bottom -= 34.0;
         {
             let r = Rect::new(bx, bottom, bw, 34.0);
@@ -186,8 +229,9 @@ fn draw_vertical(c: &mut Canvas, data: &AppData, _ui: &UiState, skin: &Skin, _po
                 (m.memory_percent() / 100.0, skin.palette.secondary),
                 (m.gpu_percent.unwrap_or(m.storage_percent()) / 100.0, skin.palette.tertiary),
             ];
+            let start = cx - 9.0;
             for (i, (v, col)) in bars.iter().enumerate() {
-                let bxr = Rect::new(bx + 9.0 + i as f32 * 7.0, bottom + 11.0, 4.0, 12.0);
+                let bxr = Rect::new(start + i as f32 * 7.0, bottom + 11.0, 4.0, 12.0);
                 c.g.fill_round(bxr, 2.0, col.with_alpha(0.22));
                 let fh = (bxr.h * v.clamp(0.0, 1.0)).max(0.0);
                 if fh > 0.5 {
@@ -197,7 +241,13 @@ fn draw_vertical(c: &mut Canvas, data: &AppData, _ui: &UiState, skin: &Skin, _po
             c.hit(id, r, Action::DashboardTab(perf_tab));
             bottom -= 2.0;
         }
-        for (icon, id, act, _) in items.into_iter().take(4) {
+        let items: Vec<(&str, &str, Action)> = vec![
+            ("mood", "bar.emoji", Action::OpenPanel(Panel::Emoji)),
+            ("content_paste", "bar.clip", Action::SetSidebarTab(SidebarTab::Clipboard)),
+            ("window", "bar.overview", Action::TogglePanel(Panel::Overview)),
+            ("space_dashboard", "bar.dashboard", Action::OpenPanel(Panel::Dashboard)),
+        ];
+        for (icon, id, act) in items {
             if bottom - 34.0 < top + 8.0 {
                 break;
             }
@@ -207,18 +257,10 @@ fn draw_vertical(c: &mut Canvas, data: &AppData, _ui: &UiState, skin: &Skin, _po
             if hv > 0.01 {
                 c.g.fill_round(r, 11.0, skin.palette.on_surface.with_alpha(0.10 * hv));
             }
-            c.g.icon(icon, r, 21.0, skin.variant().mix(skin.on(), hv));
+            c.g.icon(icon, Rect::new(cx - 12.0, r.cy() - 12.0, 24.0, 24.0), 21.0, skin.variant().mix(skin.on(), hv));
             c.hit(id, r, act);
             bottom -= 1.0;
         }
-    }
-    // Battery if present and enabled, just above the clock area when there's room.
-    if data.config.bar.show_battery && data.metrics.battery.present && bottom - top > 60.0 {
-        bottom -= 30.0;
-        let bat = &data.metrics.battery;
-        let icon = if bat.charging { "battery_charging_full" } else if bat.percent > 80 { "battery_full" } else if bat.percent > 50 { "battery_5_bar" } else if bat.percent > 20 { "battery_3_bar" } else { "battery_alert" };
-        c.g.icon(icon, Rect::new(cx - 16.0, bottom + 2.0, 18.0, 16.0), 16.0, if bat.percent <= 20 && !bat.charging { skin.palette.error } else { skin.variant() });
-        c.g.text(&format!("{}%", bat.percent), Rect::new(cx - 2.0, bottom + 1.0, 20.0, 16.0), &skin.ts(9.5, 600, skin.variant()).align(HAlign::Left));
     }
     c.dock_items_hint = (bottom - top) as usize;
 }
@@ -233,8 +275,7 @@ fn draw_horizontal(c: &mut Canvas, data: &AppData, ui: &UiState, skin: &Skin) {
     if data.config.bar.show_logo {
         let r = Rect::new(left, cy - 20.0, 40.0, 40.0);
         let hover = c.hover("bar.logo");
-        c.g.gradient_round(r, 20.0, skin.primary().mix(Color::WHITE, 0.1 * hover), skin.palette.primary_container, false);
-        c.g.icon("nights_stay", r, 24.0, skin.on_primary());
+        c.g.icon("dark_mode", Rect::new(left + 6.0, cy - 15.0, 30.0, 30.0), 26.0, skin.primary().mix(skin.on(), 0.35 * hover));
         c.hit("bar.logo", r, Action::TogglePanel(Panel::Launcher));
         left += 46.0;
     }

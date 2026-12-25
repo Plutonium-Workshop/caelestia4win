@@ -66,11 +66,14 @@ fn draw_notifications(c: &mut Canvas, data: &AppData, ui: &UiState, skin: &Skin,
         } else {
             c.g.icon("notifications_none", Rect::new(list.cx() - 28.0, list.y + list.h * 0.34 - 44.0, 56.0, 56.0), 48.0, skin.variant().with_alpha(0.45));
         }
-        c.g.text("No Notifications", Rect::new(list.x, list.y + list.h * 0.34 + 34.0, list.w, 26.0), &skin.ts(15.0, 600, skin.variant()).font(shell_renderer::FontFace::Mono).align(HAlign::Center));
-        c.g.text("You are all caught up.", Rect::new(list.x, list.y + list.h * 0.34 + 60.0, list.w, 20.0), &skin.ts(11.5, 400, skin.variant().with_alpha(0.8)).align(HAlign::Center));
+        c.g.text("All up to date!", Rect::new(list.x, list.y + list.h * 0.34 + 34.0, list.w, 26.0), &skin.ts(16.0, 600, skin.on()).align(HAlign::Center));
+        c.g.text("You are all caught up.", Rect::new(list.x, list.y + list.h * 0.34 + 64.0, list.w, 20.0), &skin.ts(11.5, 400, skin.variant().with_alpha(0.8)).align(HAlign::Center));
     } else {
         let card_h = 100.0;
-        let total = data.notifications.len() as f32 * (card_h + 8.0);
+        let total = (data.notifications.len() as f32 * (card_h + 8.0) - 8.0).max(0.0);
+        // Report the real content height so wheel scrolling stops at the end.
+        c.scroll_content_h = total;
+        c.scroll_view_h = list.h;
         let max_scroll = (total - list.h).max(0.0);
         let offset = ui.notif_scroll.clamp(0.0, max_scroll);
         for (i, n) in data.notifications.iter().enumerate() {
@@ -81,7 +84,7 @@ fn draw_notifications(c: &mut Canvas, data: &AppData, ui: &UiState, skin: &Skin,
             let r = Rect::new(list.x, y, list.w, card_h);
             let id = format!("notif.card.{i}");
             let hv = c.hover(&id);
-            c.card_flat(skin, r, skin.r(20.0), skin.card().mix(skin.palette.on_surface, 0.05 * hv));
+            c.card_flat(skin, r, skin.r(16.0), skin.card().mix(skin.palette.on_surface, 0.05 * hv));
             let color = shell_core::models::category_color(&n.app, skin.primary());
             let tile = Rect::new(r.x + 12.0, r.y + 12.0, 36.0, 36.0);
             c.g.fill_round(tile, 11.0, color.with_alpha(0.34));
@@ -150,8 +153,12 @@ fn draw_clipboard(c: &mut Canvas, data: &AppData, ui: &UiState, skin: &Skin, are
         c.g.pop_clip();
         return;
     }
+    let total = (filtered.iter().map(|(_, e)| if e.kind == ClipKind::Image { 128.0 } else { 84.0 } + 8.0).sum::<f32>() - 8.0).max(0.0);
+    // Report the real content height so wheel scrolling stops at the end.
+    c.scroll_content_h = total;
+    c.scroll_view_h = list.h;
     let mut y = 0.0f32;
-    let offset = ui.clip_scroll.max(0.0);
+    let offset = ui.clip_scroll.clamp(0.0, (total - list.h).max(0.0));
     for (orig_i, e) in &filtered {
         let is_img = e.kind == ClipKind::Image;
         let h = if is_img { 128.0 } else { 84.0 };
@@ -163,7 +170,7 @@ fn draw_clipboard(c: &mut Canvas, data: &AppData, ui: &UiState, skin: &Skin, are
         let r = Rect::new(list.x, top, list.w, h);
         let id = format!("clip.entry.{orig_i}");
         let hv = c.hover(&id);
-        c.card_flat(skin, r, skin.r(18.0), skin.card().mix(skin.palette.on_surface, 0.05 * hv));
+        c.card_flat(skin, r, skin.r(16.0), skin.card().mix(skin.palette.on_surface, 0.05 * hv));
         let close = Rect::new(r.right() - 34.0, r.y + 8.0, 26.0, 26.0);
         if is_img {
             let thumb = Rect::new(r.x + 12.0, r.y + 12.0, 124.0, 84.0);

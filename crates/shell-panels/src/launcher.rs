@@ -4,10 +4,25 @@
 use crate::*;
 use shell_core::palette::PRESETS;
 
-pub const LAUNCHER_W: f32 = 660.0;
-pub const LAUNCHER_H: f32 = 600.0;
+/// Panel width: a 600 px item list plus Caelestia's 16 px padding on each side.
+pub const LAUNCHER_W: f32 = 632.0;
+/// Gap between the bottom of the launcher sheet and the bottom of the screen.
+pub const LAUNCHER_BOTTOM_GAP: f32 = 96.0;
 const ITEM_H: f32 = 57.0;
-const ITEM_GAP: f32 = 5.0;
+const ITEM_GAP: f32 = 8.0;
+const EDGE: f32 = 16.0;
+const SEARCH_H: f32 = 48.0;
+const HINT_H: f32 = 22.0;
+const EMPTY_H: f32 = 84.0;
+
+/// Height of the launcher sheet for the current query and result count.
+/// The sheet is bottom-anchored, so it grows upward as results appear.
+pub fn launcher_height(data: &AppData, ui: &UiState) -> f32 {
+    let max = data.config.launcher.max_shown.clamp(3, 12);
+    let shown = results(data, ui).len().min(max);
+    let list_h = if shown == 0 { EMPTY_H } else { shown as f32 * ITEM_H + (shown.saturating_sub(1)) as f32 * ITEM_GAP };
+    EDGE + list_h + 8.0 + HINT_H + 8.0 + SEARCH_H + EDGE
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct ActionDef {
@@ -281,150 +296,174 @@ pub fn draw_launcher(c: &mut Canvas, data: &AppData, ui: &UiState) {
     let h = c.g.height;
     let open = ui.open_value(Panel::Launcher, c.now);
     let t = Easing::EmphasizedDecel.sample(open.clamp(0.0, 1.0));
-    let s = 0.94 + 0.06 * t;
-    c.g.set_view(s, w * 0.5 * (1.0 - s), h * 0.5 * (1.0 - s) + (1.0 - t) * 16.0);
+    // Grow up from the bottom edge, like Caelestia's launcher sheet.
+    let s = 0.97 + 0.03 * t;
+    c.g.set_view(s, w * 0.5 * (1.0 - s), h * (1.0 - s) + (1.0 - t) * 18.0);
 
     let results = results(data, ui);
     let (mode, _) = detect_mode(&ui.launcher_query, &data.config.launcher.action_prefix);
     let max = data.config.launcher.max_shown.clamp(3, 12);
-    let search_w = w - 40.0;
-    let search = Rect::new(20.0, h - 18.0 - 52.0, search_w, 52.0);
-    let hint_y = search.y - 28.0;
-    let list_bottom = hint_y - 6.0;
     let sel = if results.is_empty() { 0 } else { ui.launcher_sel.min(results.len() - 1) };
 
+    // One translucent sheet behind list, hints and search (radius 28 = extraLarge).
+    c.card(&skin, Rect::new(0.0, 0.0, w, h), skin.r(28.0), skin.panel());
+
+    let search = Rect::new(EDGE, h - EDGE - SEARCH_H, w - EDGE * 2.0, SEARCH_H);
+    let hint_y = search.y - 8.0 - HINT_H;
+    let list_bottom = hint_y - 8.0;
+    let list_w = w - EDGE * 2.0;
+
     // Mode chip + key hints.
-    let chip_w = 26.0 + mode_label(mode).len() as f32 * 7.8;
-    let chip = Rect::new(24.0, hint_y + 2.0, chip_w.max(64.0), 20.0);
-    c.chip(&skin, chip, mode_label(mode), skin.primary());
-    let hint = "> actions   = calc   @ wallpapers   # schemes";
-    c.g.text(hint, Rect::new(w - 380.0, hint_y, 356.0, 24.0), &skin.ts(10.5, 500, skin.variant().with_alpha(0.85)).align(HAlign::Right));
+    if mode != Mode::Apps {
+        let label = mode_label(mode);
+        let chip_w = (26.0 + label.len() as f32 * 7.8).max(64.0);
+        c.chip(&skin, Rect::new(EDGE + 2.0, hint_y, chip_w, HINT_H), label, skin.primary());
+    }
+    let prefix = if data.config.launcher.action_prefix.is_empty() { ">" } else { data.config.launcher.action_prefix.as_str() };
+    let hint = match mode {
+        Mode::Apps => format!("{prefix} actions   = calc   @ wallpapers   # schemes"),
+        Mode::Actions => "Enter runs the action".to_string(),
+        Mode::Calc => "Enter copies the result".to_string(),
+        Mode::Wallpapers => "Enter applies the wallpaper".to_string(),
+        Mode::Schemes => "Enter applies the colour scheme".to_string(),
+    };
+    c.g.text(&hint, Rect::new(EDGE + list_w - 360.0, hint_y, 360.0, HINT_H), &skin.ts(10.5, 500, skin.variant().with_alpha(0.8)).align(HAlign::Right));
 
     // Result rows.
     let shown = results.len().min(max);
-    let list_h = shown as f32 * ITEM_H + (shown.saturating_sub(1)) as f32 * ITEM_GAP;
+    let list_h = if shown == 0 { EMPTY_H } else { shown as f32 * ITEM_H + (shown.saturating_sub(1)) as f32 * ITEM_GAP };
     let list_top = list_bottom - list_h;
     if results.is_empty() {
-        let card = Rect::new(20.0, list_bottom - 92.0, w - 40.0, 92.0);
-        c.card(&skin, card, skin.r(20.0), skin.card());
-        c.g.icon("search_off", Rect::new(card.x + 22.0, card.cy() - 16.0, 32.0, 32.0), 28.0, skin.variant());
-        c.g.text("No results", Rect::new(card.x + 68.0, card.y + 22.0, card.w - 90.0, 24.0), &skin.ts(15.0, 600, skin.on()));
+        let card = Rect::new(EDGE, list_top, list_w, EMPTY_H);
+        let ir = Rect::new(card.x + 14.0, card.y + 24.0, 36.0, 36.0);
+        c.g.icon("search_off", ir, 28.0, skin.variant());
+        c.g.text("No results", Rect::new(card.x + 64.0, card.y + 16.0, card.w - 80.0, 24.0), &skin.ts(15.0, 600, skin.on()));
         let sub = match mode {
-            Mode::Actions => "Type an action name, for example \"display\".",
+            Mode::Actions => "Type an action name, for example \"sound\".",
             Mode::Calc => "Type a valid expression, for example =sqrt(2)*3.",
             Mode::Wallpapers => "Add images to your wallpaper folder or choose one in Nexus.",
             Mode::Schemes => "Type a preset name such as caelestia or nord.",
             Mode::Apps => "No application matches this search.",
         };
-        c.g.text(sub, Rect::new(card.x + 68.0, card.y + 48.0, card.w - 90.0, 20.0), &skin.ts(12.0, 400, skin.variant()));
+        c.g.text(sub, Rect::new(card.x + 64.0, card.y + 42.0, card.w - 80.0, 22.0), &skin.ts(12.0, 400, skin.variant()));
     }
     for i in 0..shown {
-        let r = Rect::new(20.0, list_top + i as f32 * (ITEM_H + ITEM_GAP), w - 40.0, ITEM_H);
-        let selected = i == sel && (!results.is_empty());
-        draw_item(c, data, ui, &skin, i, &results[i], r, selected);
+        let r = Rect::new(EDGE, list_top + i as f32 * (ITEM_H + ITEM_GAP), list_w, ITEM_H);
+        draw_item(c, data, &skin, i, &results[i], r, i == sel);
     }
 
     // Search bar anchored at the bottom.
     let focused = ui.focus == Some(TextField::Launcher);
     let trailing = if ui.launcher_query.is_empty() { None } else { Some(("close", Action::LauncherClear)) };
     let placeholder = match mode {
-        Mode::Actions => "Search actions…",
-        Mode::Calc => "Type an expression…",
-        Mode::Wallpapers => "Search wallpapers…",
-        Mode::Schemes => "Search colour schemes…",
-        Mode::Apps => "Search apps…  ( > actions · = calculator · @ wallpapers · # schemes )",
+        Mode::Actions => "Search actions…".to_string(),
+        Mode::Calc => "Type an expression…".to_string(),
+        Mode::Wallpapers => "Search wallpapers…".to_string(),
+        Mode::Schemes => "Search colour schemes…".to_string(),
+        Mode::Apps => format!("Type \"{prefix}\" for commands"),
     };
-    c.text_field(&skin, "launcher.search", search, &ui.launcher_query, placeholder, focused, TextField::Launcher, Some("search"), trailing);
+    c.text_field(&skin, "launcher.search", search, &ui.launcher_query, &placeholder, focused, TextField::Launcher, Some("search"), trailing);
     c.g.set_view(1.0, 0.0, 0.0);
 }
 
-fn tile_icon(c: &mut Canvas, skin: &Skin, icon: &str, r: Rect, selected: bool) {
-    let bg = if selected { skin.on_primary().with_alpha(0.18) } else { skin.primary().with_alpha(0.16) };
-    c.g.fill_round(r, 11.0, bg);
-    c.g.icon(icon, r, 21.0, if selected { skin.on_primary() } else { skin.primary() });
+/// App icon: the real icon when present, otherwise a tinted initial tile.
+fn app_icon(c: &mut Canvas, skin: &Skin, r: Rect, name: &str, icon: Option<&ImageData>, key: &str) {
+    if let Some(img) = icon {
+        c.g.image_cover(key, img, r, 8.0, false, 1.0);
+    } else {
+        let base = shell_core::models::category_color(name, skin.primary());
+        c.g.fill_round(r, 10.0, base.with_alpha(if skin.config.appearance.dark() { 0.30 } else { 0.24 }));
+        let ch = name.chars().next().unwrap_or('?').to_uppercase().to_string();
+        c.g.text(&ch, r, &skin.ts(17.0, 700, skin.on()).align(HAlign::Center));
+    }
 }
 
-fn draw_item(c: &mut Canvas, data: &AppData, ui: &UiState, skin: &Skin, i: usize, res: &LauncherResult, r: Rect, selected: bool) {
+fn draw_item(c: &mut Canvas, data: &AppData, skin: &Skin, i: usize, res: &LauncherResult, r: Rect, selected: bool) {
     let id = format!("launcher.item.{i}");
     let hv = c.hover(&id);
-    if selected {
-        c.shadow_round(skin, r, 16.0);
-        c.g.gradient_round(r, 16.0, skin.primary(), skin.primary().mix(skin.palette.tertiary, 0.32), false);
-    } else {
-        let fill = skin.card().mix(skin.palette.primary, 0.10 * hv);
-        c.g.fill_round(r, 16.0, fill);
-        c.g.stroke_round(Rect::new(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0), 15.5, skin.outline_c(), 1.0);
+    // Caelestia StateLayer: an 8% `onSurface` overlay with a 16 px radius.
+    let layer = if selected { 0.08 + 0.04 * hv } else { 0.08 * hv };
+    if layer > 0.005 {
+        c.g.fill_round(r, skin.r(16.0), skin.palette.on_surface.with_alpha(layer));
     }
-    let fg = if selected { skin.on_primary() } else { skin.on() };
-    let fg2 = if selected { skin.on_primary().with_alpha(0.78) } else { skin.variant() };
     c.hit(&id, r, Action::LauncherRun(res.clone()));
-    let icon_rect = Rect::new(r.x + 10.0, r.y + 9.0, 39.0, 39.0);
+    let icon_r = Rect::new(r.x + 12.0, r.cy() - 18.0, 36.0, 36.0);
+    let tx = icon_r.right() + 12.0;
+    let text_w = r.right() - 24.0 - tx;
+    let name_rect = Rect::new(tx, r.y + 9.0, text_w, 21.0);
+    let sub_rect = Rect::new(tx, r.y + 29.0, text_w, 17.0);
+    let sub_col = skin.palette.outline;
     match res {
         LauncherResult::App { app_idx } => {
             let Some(app) = data.apps.get(*app_idx) else { return };
-            c.app_tile(skin, icon_rect, &app.name, app.icon.as_ref(), &format!("launcher.icon.{app_idx}"), 11.0);
-            let reserve = 72.0;
-            c.g.text(&app.name, Rect::new(icon_rect.right() + 12.0, r.y + 8.0, r.w - 110.0 - reserve, 22.0), &skin.ts(15.0, 600, fg));
+            app_icon(c, skin, icon_r, &app.name, app.icon.as_ref(), &format!("launcher.icon.{app_idx}"));
+            let reserve = 68.0;
+            c.g.text(&app.name, Rect::new(tx, name_rect.y, (text_w - reserve).max(40.0), name_rect.h), &skin.ts(14.5, 600, skin.on()));
             let sub = if app.description.is_empty() { app.category.clone() } else { format!("{} · {}", app.category, app.description) };
-            c.g.text(&sub, Rect::new(icon_rect.right() + 12.0, r.y + 30.0, r.w - 110.0 - reserve, 18.0), &skin.ts(11.0, 400, fg2));
-            // Favorite (also pins to the dock) and hide buttons.
-            let fav = data.config.launcher.favorites.iter().any(|f| f == &app.id);
-            let b1 = Rect::new(r.right() - 68.0, r.cy() - 14.0, 28.0, 28.0);
-            let b1id = format!("launcher.fav.{i}");
-            let h1 = c.hover(&b1id);
-            c.g.fill_circle(b1.cx(), b1.cy(), 14.0, fg.with_alpha(0.12 * h1));
-            c.g.icon(if fav { "star" } else { "star_border" }, b1, 18.0, if fav { if selected { fg } else { skin.primary() } } else { fg2 });
-            c.hit(&b1id, b1, Action::ToggleFavorite(app.id.clone()));
-            let b2 = Rect::new(r.right() - 36.0, r.cy() - 14.0, 28.0, 28.0);
-            let b2id = format!("launcher.hide.{i}");
-            let h2 = c.hover(&b2id);
-            c.g.fill_circle(b2.cx(), b2.cy(), 14.0, fg.with_alpha(0.12 * h2));
-            c.g.icon("visibility_off", b2, 18.0, fg2);
-            c.hit(&b2id, b2, Action::HideApp(app.id.clone()));
+            c.g.text(&sub, Rect::new(tx, sub_rect.y, (text_w - reserve).max(40.0), sub_rect.h), &skin.ts(11.5, 400, sub_col));
+            // Favorite (also pins to the dock) and hide buttons show on hover or selection.
+            let show = if selected { 1.0 } else { hv.clamp(0.0, 1.0) };
+            if show > 0.02 {
+                let fav = data.config.launcher.favorites.iter().any(|f| f == &app.id);
+                let b1 = Rect::new(r.right() - 12.0 - 60.0, r.cy() - 14.0, 28.0, 28.0);
+                let b1id = format!("launcher.fav.{i}");
+                let h1 = c.hover(&b1id);
+                c.g.fill_circle(b1.cx(), b1.cy(), 14.0, skin.palette.on_surface.with_alpha((0.06 + 0.10 * h1) * show));
+                let fav_col = if fav { skin.primary() } else { skin.variant() };
+                c.g.icon(if fav { "star" } else { "star_border" }, b1, 18.0, fav_col.with_alpha(show));
+                c.hit(&b1id, b1, Action::ToggleFavorite(app.id.clone()));
+                let b2 = Rect::new(r.right() - 12.0 - 28.0, r.cy() - 14.0, 28.0, 28.0);
+                let b2id = format!("launcher.hide.{i}");
+                let h2 = c.hover(&b2id);
+                c.g.fill_circle(b2.cx(), b2.cy(), 14.0, skin.palette.on_surface.with_alpha((0.06 + 0.10 * h2) * show));
+                c.g.icon("visibility_off", b2, 18.0, skin.variant().with_alpha(show));
+                c.hit(&b2id, b2, Action::HideApp(app.id.clone()));
+            }
         }
         LauncherResult::Plugin { idx } => {
             let Some(cmd) = data.plugin_commands.get(*idx) else { return };
             let icon = if cmd.icon.is_empty() { "extension" } else { cmd.icon.as_str() };
-            tile_icon(c, skin, icon, icon_rect, selected);
-            c.g.text(&cmd.name, Rect::new(icon_rect.right() + 12.0, r.y + 8.0, r.w - 110.0, 22.0), &skin.ts(15.0, 600, fg));
-            c.g.text(&format!("Plugin · {} · {}", cmd.plugin, cmd.description), Rect::new(icon_rect.right() + 12.0, r.y + 30.0, r.w - 110.0, 18.0), &skin.ts(11.0, 400, fg2));
+            c.g.icon(icon, icon_r, 28.0, skin.variant());
+            c.g.text(&cmd.name, name_rect, &skin.ts(14.5, 600, skin.on()));
+            c.g.text(&format!("Plugin · {} · {}", cmd.plugin, cmd.description), sub_rect, &skin.ts(11.5, 400, sub_col));
         }
         LauncherResult::Action { idx } => {
             let Some(a) = LAUNCH_ACTIONS.get(*idx) else { return };
-            tile_icon(c, skin, a.icon, icon_rect, selected);
-            c.g.text(a.label, Rect::new(icon_rect.right() + 12.0, r.y + 8.0, r.w - 110.0, 22.0), &skin.ts(15.0, 600, fg));
-            c.g.text(a.desc, Rect::new(icon_rect.right() + 12.0, r.y + 30.0, r.w - 110.0, 18.0), &skin.ts(11.0, 400, fg2));
+            c.g.icon(a.icon, icon_r, 28.0, if a.dangerous { skin.palette.error } else { skin.variant() });
+            let reserve = if a.dangerous { 72.0 } else { 0.0 };
+            c.g.text(a.label, Rect::new(tx, name_rect.y, (text_w - reserve).max(60.0), name_rect.h), &skin.ts(14.5, 600, skin.on()));
+            c.g.text(a.desc, Rect::new(tx, sub_rect.y, (text_w - reserve).max(60.0), sub_rect.h), &skin.ts(11.5, 400, sub_col));
             if a.dangerous {
-                c.chip(skin, Rect::new(r.right() - 78.0, r.cy() - 10.0, 62.0, 20.0), "CAREFUL", skin.palette.error);
+                c.chip(skin, Rect::new(r.right() - 12.0 - 64.0, r.cy() - 10.0, 64.0, 20.0), "CAREFUL", skin.palette.error);
             }
         }
         LauncherResult::Calc { expr, value } => {
-            tile_icon(c, skin, "calculate", icon_rect, selected);
-            c.g.text(value, Rect::new(icon_rect.right() + 12.0, r.y + 7.0, r.w - 110.0, 24.0), &skin.ts(17.0, 700, fg));
-            c.g.text(&format!("{expr}   ·   Enter copies the result"), Rect::new(icon_rect.right() + 12.0, r.y + 31.0, r.w - 110.0, 18.0), &skin.ts(11.0, 400, fg2));
+            c.g.icon("calculate", icon_r, 28.0, skin.primary());
+            c.g.text(value, Rect::new(tx, r.y + 7.0, text_w, 25.0), &skin.ts(17.0, 700, skin.on()));
+            c.g.text(&format!("{expr}   ·   Enter copies the result"), Rect::new(tx, r.y + 32.0, text_w, 17.0), &skin.ts(11.5, 400, sub_col));
         }
         LauncherResult::Scheme { id: sid, label } => {
             let preset = PRESETS.iter().find(|p| p.id == sid.as_str());
             let seed = preset.and_then(|p| Color::hex(p.seed)).unwrap_or(skin.primary());
-            c.g.fill_round(icon_rect, 11.0, seed.with_alpha(0.32));
-            c.g.fill_circle(icon_rect.x + 15.0, icon_rect.cy(), 8.0, seed);
-            c.g.fill_circle(icon_rect.x + 26.0, icon_rect.cy(), 7.0, seed.lighten(0.18).mix(skin.palette.tertiary, 0.35));
-            c.g.text(label, Rect::new(icon_rect.right() + 12.0, r.y + 8.0, r.w - 110.0, 22.0), &skin.ts(15.0, 600, fg));
+            c.g.fill_circle(icon_r.x + 11.0, icon_r.cy(), 8.5, seed);
+            c.g.fill_circle(icon_r.x + 25.0, icon_r.cy(), 8.5, seed.lighten(0.18).mix(skin.palette.tertiary, 0.35));
+            c.g.text(label, name_rect, &skin.ts(14.5, 600, skin.on()));
             let mode_txt = if data.config.appearance.dynamic_colors { "Colour scheme · switches off dynamic colors" } else { "Colour scheme" };
-            c.g.text(mode_txt, Rect::new(icon_rect.right() + 12.0, r.y + 30.0, r.w - 110.0, 18.0), &skin.ts(11.0, 400, fg2));
+            c.g.text(mode_txt, sub_rect, &skin.ts(11.5, 400, sub_col));
         }
         LauncherResult::Wallpaper { idx } => {
             let Some(wp) = data.wallpapers.get(*idx) else { return };
-            let tr = Rect::new(r.x + 10.0, r.y + 8.0, 80.0, 41.0);
-            c.g.fill_round(tr, 9.0, skin.primary().with_alpha(0.16));
+            let tr = Rect::new(r.x + 12.0, r.cy() - 19.0, 68.0, 38.0);
+            c.g.fill_round(tr, skin.r(8.0), skin.primary().with_alpha(0.16));
             if let Some(thumb) = &wp.thumb {
-                c.g.image_cover(&format!("launcher.wp.{idx}"), thumb, tr, 9.0, false, 1.0);
+                c.g.image_cover(&format!("launcher.wp.{idx}"), thumb, tr, skin.r(8.0), false, 1.0);
             } else {
-                c.g.icon("wallpaper", tr, 22.0, fg2);
+                c.g.icon("wallpaper", tr, 22.0, skin.variant());
             }
-            c.g.text(&wp.name, Rect::new(tr.right() + 12.0, r.y + 8.0, r.w - 130.0, 22.0), &skin.ts(15.0, 600, fg));
-            c.g.text(&format!("Wallpaper · {}", if wp.builtin { "bundled" } else { "from your folder" }), Rect::new(tr.right() + 12.0, r.y + 30.0, r.w - 130.0, 18.0), &skin.ts(11.0, 400, fg2));
+            let wx = tr.right() + 12.0;
+            let ww = r.right() - 24.0 - wx;
+            c.g.text(&wp.name, Rect::new(wx, name_rect.y, ww, name_rect.h), &skin.ts(14.5, 600, skin.on()));
+            c.g.text(&format!("Wallpaper · {}", if wp.builtin { "bundled" } else { "from your folder" }), Rect::new(wx, sub_rect.y, ww, sub_rect.h), &skin.ts(11.5, 400, sub_col));
         }
     }
-    let _ = ui;
 }

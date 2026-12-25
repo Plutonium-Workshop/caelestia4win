@@ -29,26 +29,44 @@ pub fn draw_dashboard(c: &mut Canvas, data: &AppData, ui: &UiState) {
 
     let tabs = &data.config.dashboard.tabs;
     let active_idx = ui.dashboard_tab.min(tabs.len().saturating_sub(1));
-    // Tab bar.
-    let bar = Rect::new(20.0, 14.0, w - 40.0, 60.0);
-    c.card(&skin, bar, 22.0, skin.panel());
+
+    // One sheet behind the tabs and cards, like Caelestia's dashboard panel.
+    c.card(&skin, Rect::new(0.0, 0.0, w, h), skin.r(28.0), skin.panel());
+
+    // Transparent tab bar: icon over label, active tab in `primary`, a 3 px
+    // indicator under the active tab and a 1 px separator under the whole bar.
+    let bar = Rect::new(16.0, 12.0, w - 32.0, 40.0);
     let n = tabs.len().max(1);
-    let tw = (bar.w - 12.0) / n as f32;
+    let tw = bar.w / n as f32;
+    let mut indicator: Option<Rect> = None;
     for (i, id) in tabs.iter().enumerate() {
         let (label, icon) = tab_meta(id);
-        let r = Rect::new(bar.x + 6.0 + i as f32 * tw, bar.y + 5.0, tw, bar.h - 10.0);
+        let active = i == active_idx;
+        let cell = Rect::new(bar.x + i as f32 * tw, bar.y, tw, bar.h);
         let hid = format!("dash.tab.{i}");
         let hv = c.hover(&hid);
-        let active = i == active_idx;
-        let fill = if active { skin.palette.primary.with_alpha(0.90) } else { skin.palette.on_surface.with_alpha(0.08 * hv) };
-        c.g.fill_round(r, 16.0, fill);
-        let fg = if active { skin.on_primary() } else { skin.variant().mix(skin.on(), 0.6 * hv) };
-        c.g.icon(icon, Rect::new(r.cx() - 10.0, r.y + 5.0, 20.0, 20.0), 19.0, fg);
-        c.g.text(label, Rect::new(r.x, r.y + 27.0, r.w, 15.0), &skin.ts(10.5, 600, fg).align(HAlign::Center));
-        c.hit(&hid, r, Action::DashboardTab(i));
+        let fg = if active { skin.palette.primary } else { skin.variant().mix(skin.on(), 0.7 * hv) };
+        let lw_label = c.g.measure_text(label, 10.5, 600, shell_renderer::FontFace::Body).0;
+        // Hover state layer: 8% primary (active) or onSurface (inactive), radius 12.
+        let layer_w = (lw_label + 28.0).clamp(56.0, 104.0).min(tw - 8.0);
+        if hv > 0.01 {
+            let col = if active { skin.palette.primary } else { skin.palette.on_surface };
+            c.g.fill_round(Rect::new(cell.cx() - layer_w * 0.5, bar.cy() - 25.0, layer_w, 50.0), skin.r(12.0), col.with_alpha(0.08 * hv));
+        }
+        c.g.icon(icon, Rect::new(cell.cx() - 11.0, bar.y, 22.0, 22.0), 22.0, fg);
+        c.g.text(label, Rect::new(cell.x, bar.y + 23.0, cell.w, 15.0), &skin.ts(10.5, 600, fg).align(HAlign::Center));
+        c.hit(&hid, Rect::new(cell.x, bar.y - 5.0, cell.w, bar.h + 10.0), Action::DashboardTab(i));
+        if active {
+            let ind_w = (lw_label + 14.0).clamp(36.0, 72.0).min(tw - 12.0);
+            indicator = Some(Rect::new(cell.cx() - ind_w * 0.5, bar.bottom() + 5.0, ind_w, 3.0));
+        }
     }
+    if let Some(ind) = indicator {
+        c.g.fill_round(ind, 1.5, skin.palette.primary);
+    }
+    c.g.fill_rect(Rect::new(16.0, bar.bottom() + 8.0, w - 32.0, 1.0), skin.palette.outline_variant.with_alpha(0.6));
 
-    let content = Rect::new(20.0, 84.0, w - 40.0, h - 96.0);
+    let content = Rect::new(16.0, bar.bottom() + 16.0, w - 32.0, h - (bar.bottom() + 16.0) - 16.0);
     match tabs.get(active_idx).map(|s| s.as_str()).unwrap_or("dashboard") {
         "media" => draw_media(c, data, ui, &skin, content),
         "performance" => draw_performance(c, data, ui, &skin, content),
@@ -59,6 +77,7 @@ pub fn draw_dashboard(c: &mut Canvas, data: &AppData, ui: &UiState) {
     c.g.set_view(1.0, 0.0, 0.0);
 }
 
+/// Circular progress ring card, also used by the lock overlay.
 pub(crate) fn draw_ring(c: &mut Canvas, skin: &Skin, r: Rect, title: &str, value: &str, frac: f32, icon: &str, color: Color) {
     c.card_flat(skin, r, skin.r(20.0), skin.card());
     let cx = r.cx();
@@ -88,154 +107,174 @@ fn draw_spark(c: &mut Canvas, skin: &Skin, r: Rect, hist: &[f32], color: Color, 
 }
 
 fn draw_overview(c: &mut Canvas, data: &AppData, ui: &UiState, skin: &Skin, area: Rect) {
-    let x0 = area.x;
-    let y0 = area.y;
-    let col1 = Rect::new(x0, y0, 258.0, area.h);
-    let col2 = Rect::new(x0 + 272.0, y0, 336.0, area.h);
-    let col3 = Rect::new(x0 + 622.0, y0, 258.0, area.h);
-
-    // --- Weather card ------------------------------------------------------
-    let wr = Rect::new(col1.x, y0, col1.w, 112.0);
-    c.card(skin, wr, skin.r(22.0), skin.card());
-    if let Some(wx) = &data.weather {
-        let icon_r = Rect::new(wr.x + 14.0, wr.y + 20.0, 54.0, 54.0);
-        c.g.fill_round(icon_r, 17.0, skin.primary().with_alpha(0.16));
-        c.g.icon(f::weather_icon(wx.code), icon_r, 34.0, skin.primary());
-        c.g.text(&data.temp(wx.temperature_c), Rect::new(icon_r.right() + 12.0, wr.y + 14.0, 150.0, 38.0), &skin.ts(30.0, 600, skin.on()));
-        c.g.text(&wx.description, Rect::new(icon_r.right() + 12.0, wr.y + 52.0, 160.0, 20.0), &skin.ts(13.0, 500, skin.on()));
-        c.g.text(&format!("{} · Humidity {}%", wx.location, wx.humidity), Rect::new(icon_r.right() + 12.0, wr.y + 72.0, 170.0, 16.0), &skin.ts(10.5, 400, skin.variant()));
-        c.g.text(&format!("H {:.0}°  L {:.0}°", wx.high_c, wx.low_c), Rect::new(wr.x + 16.0, wr.bottom() - 24.0, wr.w - 32.0, 16.0), &skin.ts(10.5, 500, skin.variant()));
-    } else {
-        c.g.text("Weather", Rect::new(wr.x + 18.0, wr.y + 16.0, 160.0, 24.0), &skin.ts(16.0, 600, skin.on()));
-        let msg = data.weather_error.clone().unwrap_or_else(|| "Weather is off or loading.".into());
-        c.g.text(&msg, Rect::new(wr.x + 18.0, wr.y + 44.0, wr.w - 36.0, 50.0), &skin.ts(11.0, 400, skin.variant()).wrap());
-    }
-
-    // --- System info card (caelestiafetch style) ---------------------------
-    let sr = Rect::new(col1.x, wr.bottom() + 12.0, col1.w, 250.0);
-    c.card(skin, sr, skin.r(22.0), skin.card());
-    c.g.icon("terminal", Rect::new(sr.x + 14.0, sr.y + 14.0, 20.0, 20.0), 18.0, skin.primary());
-    c.g.text("caelestiafetch.sh", Rect::new(sr.x + 40.0, sr.y + 12.0, sr.w - 54.0, 22.0), &skin.ts(12.5, 600, skin.on()).font(shell_renderer::FontFace::Mono));
-    let m = &data.metrics;
-    let logo = Rect::new(sr.x + 22.0, sr.y + 50.0, 56.0, 56.0);
-    c.g.gradient_round(logo, 20.0, skin.primary(), skin.palette.tertiary, true);
-    c.g.icon("nights_stay", logo, 34.0, skin.on_primary());
-    let rows: Vec<(&str, String)> = vec![
-        ("WM", "Caelestia4Win".into()),
-        ("OS", m.os_name.clone()),
-        ("USER", m.username.clone()),
-        ("HOST", m.hostname.clone()),
-        ("CPU", format!("{:.0}% · {}", m.cpu_percent, m.logical_cores)),
-        ("RAM", format!("{:.1}/{:.1} GiB", m.memory_used_bytes as f32 / 1073741824.0, m.memory_total_bytes as f32 / 1073741824.0)),
-        ("GPU", if m.gpu_name.is_empty() { "Unavailable".into() } else { m.gpu_name.clone() }),
-        ("UP", f::format_uptime(m.uptime_secs)),
-    ];
-    let row_h = 16.0;
-    for (i, (k, v)) in rows.iter().enumerate() {
-        let y = sr.y + 112.0 + i as f32 * row_h;
-        c.g.text(k, Rect::new(sr.x + 16.0, y, 42.0, row_h), &skin.ts(10.0, 600, skin.primary()).font(shell_renderer::FontFace::Mono));
-        c.g.text(v, Rect::new(sr.x + 62.0, y, sr.w - 76.0, row_h), &skin.ts(10.5, 400, skin.on()).font(shell_renderer::FontFace::Mono));
-    }
-    if let Some(temp) = m.temperature_c {
-        c.g.text(&format!("{temp:.0}°C"), Rect::new(sr.right() - 60.0, sr.y + 16.0, 46.0, 18.0), &skin.ts(10.5, 600, skin.variant()).align(HAlign::Right));
-    }
-
-    // --- Now playing card --------------------------------------------------
-    let nr = Rect::new(col1.x, sr.bottom() + 12.0, col1.w, col1.h - wr.h - sr.h - 24.0);
-    c.card(skin, nr, skin.r(22.0), skin.card());
-    c.g.text("Now playing", Rect::new(nr.x + 16.0, nr.y + 10.0, nr.w - 32.0, 18.0), &skin.ts(10.5, 600, skin.variant()));
-    if data.media.available() {
-        let art = Rect::new(nr.x + 16.0, nr.y + 34.0, 62.0, 62.0);
-        if let Some(img) = &data.media.art {
-            c.g.image_cover("dash.media.art", img, art, 14.0, false, 1.0);
-        } else {
-            c.g.gradient_round(art, 14.0, skin.palette.primary_container, skin.palette.tertiary_container, true);
-            c.g.icon("music_note", art, 28.0, skin.on_primary());
-        }
-        let tx = art.right() + 12.0;
-        c.g.text(&data.media.title, Rect::new(tx, nr.y + 36.0, nr.right() - tx - 8.0, 20.0), &skin.ts(13.5, 600, skin.on()));
-        c.g.text(&data.media.artist, Rect::new(tx, nr.y + 56.0, nr.right() - tx - 8.0, 18.0), &skin.ts(11.0, 400, skin.variant()));
-        let cy = nr.y + 104.0;
-        let prev = Rect::new(nr.cx() - 54.0, cy, 34.0, 34.0);
-        let play = Rect::new(nr.cx() - 17.0, cy, 34.0, 34.0);
-        let next = Rect::new(nr.cx() + 20.0, cy, 34.0, 34.0);
-        c.icon_button(skin, "dash.media.prev", prev, "skip_previous", 20.0, false, Action::MediaCommand(MediaCmd::Prev));
-        c.icon_button(skin, "dash.media.play", play, if data.media.playing { "pause" } else { "play_arrow" }, 22.0, true, Action::MediaCommand(MediaCmd::Toggle));
-        c.icon_button(skin, "dash.media.next", next, "skip_next", 20.0, false, Action::MediaCommand(MediaCmd::Next));
-    } else {
-        c.g.icon("music_off", Rect::new(nr.cx() - 22.0, nr.y + nr.h * 0.42 - 24.0, 44.0, 44.0), 36.0, skin.variant().with_alpha(0.5));
-        c.g.text("Nothing playing", Rect::new(nr.x + 10.0, nr.y + nr.h * 0.42 + 26.0, nr.w - 20.0, 20.0), &skin.ts(12.5, 500, skin.variant()).align(HAlign::Center));
-    }
-
-    // --- Clock card --------------------------------------------------------
-    let cr = Rect::new(col2.x, y0, col2.w, 116.0);
-    c.card(skin, cr, skin.r(22.0), skin.card());
-    let clock = &data.clock;
-    let time = if data.config.appearance.show_seconds { clock.time_hms(data.config.appearance.clock_24h) } else { clock.time_hm(data.config.appearance.clock_24h) };
-    c.g.text(&time, Rect::new(cr.x, cr.y + 12.0, cr.w, 48.0), &skin.ts(40.0, 600, skin.on()).align(HAlign::Center));
-    c.g.text(&clock.date_long(), Rect::new(cr.x, cr.y + 64.0, cr.w, 22.0), &skin.ts(13.0, 500, skin.on()).align(HAlign::Center));
-    c.g.text(clock.greeting(), Rect::new(cr.x, cr.y + 88.0, cr.w, 18.0), &skin.ts(11.0, 400, skin.variant()).align(HAlign::Center));
-
-    // --- Mini calendar card ------------------------------------------------
-    let calr = Rect::new(col2.x, cr.bottom() + 12.0, col2.w, col2.h - cr.h - 12.0);
-    draw_month(c, data, skin, calr, true);
-
-    // --- Profile card ------------------------------------------------------
-    let pr = Rect::new(col3.x, y0, col3.w, 100.0);
-    c.card(skin, pr, skin.r(22.0), skin.card());
-    let av = Rect::new(pr.x + 16.0, pr.cy() - 24.0, 48.0, 48.0);
-    c.g.fill_circle(av.cx(), av.cy(), 24.0, skin.palette.primary_container);
-    c.g.text(&m.username.chars().next().unwrap_or('U').to_uppercase().to_string(), av, &skin.ts(20.0, 700, skin.palette.on_primary_container).align(HAlign::Center));
-    c.g.text(&m.username, Rect::new(av.right() + 12.0, pr.y + 24.0, pr.w - 86.0, 22.0), &skin.ts(15.0, 600, skin.on()));
-    c.g.text(&format!("{} · {}", m.hostname, m.os_name), Rect::new(av.right() + 12.0, pr.y + 48.0, pr.w - 86.0, 20.0), &skin.ts(10.5, 400, skin.variant()));
-
-    // --- Four resource rings ----------------------------------------------
-    let ring_w = (col3.w - 12.0) * 0.5;
-    let ring_h = 126.0;
-    let gpu_frac = m.gpu_percent.unwrap_or(0.0) / 100.0;
-    let rings: [(&str, String, f32, &str, Color); 4] = [
-        ("CPU", format!("{:.0}%", m.cpu_percent), m.cpu_percent / 100.0, "memory", skin.palette.primary),
-        ("Memory", format!("{:.0}%", m.memory_percent()), m.memory_percent() / 100.0, "developer_board", skin.palette.secondary),
-        ("GPU", m.gpu_percent.map(|g| format!("{g:.0}%")).unwrap_or_else(|| "n/a".into()), gpu_frac, "videocam", skin.palette.tertiary),
-        ("Storage", format!("{:.0}%", m.storage_percent()), m.storage_percent() / 100.0, "hard_drive", skin.palette.primary.mix(skin.palette.tertiary, 0.5)),
-    ];
-    let ry0 = pr.bottom() + 12.0;
-    for (i, (title, val, frac, icon, col)) in rings.into_iter().enumerate() {
-        let cx_i = i % 2;
-        let cy_i = i / 2;
-        let r = Rect::new(col3.x + cx_i as f32 * (ring_w + 12.0), ry0 + cy_i as f32 * (ring_h + 12.0), ring_w, ring_h);
-        draw_ring(c, skin, r, title, &val, frac, icon, col);
-        let perf_tab = data.config.dashboard.tabs.iter().position(|t| t == "performance").unwrap_or(2);
-        let id = format!("dash.ring.{i}");
-        c.hit(&id, r, Action::DashboardTab(perf_tab));
-    }
-
-    // --- Notifications card ------------------------------------------------
-    let nyr = ry0 + ring_h * 2.0 + 24.0;
-    let notif = Rect::new(col3.x, nyr, col3.w, (col3.bottom() - nyr).max(60.0));
-    c.card(skin, notif, skin.r(22.0), skin.card());
-    c.g.text("Notifications", Rect::new(notif.x + 16.0, notif.y + 12.0, notif.w - 80.0, 20.0), &skin.ts(12.0, 600, skin.on()));
-    if !data.notifications.is_empty() {
-        let count_rect = Rect::new(notif.right() - 52.0, notif.y + 12.0, 36.0, 20.0);
-        c.chip(skin, count_rect, &format!("{}", data.notifications.len()), skin.primary());
-        let list: Vec<&NotificationItem> = data.notifications.iter().take(2).collect();
-        for (i, n) in list.iter().enumerate() {
-            let r = Rect::new(notif.x + 12.0, notif.y + 40.0 + i as f32 * 52.0, notif.w - 24.0, 46.0);
-            c.g.fill_round(r, 13.0, skin.palette.surface_container_high.with_alpha(0.85));
-            c.g.text(&n.app, Rect::new(r.x + 10.0, r.y + 5.0, r.w - 20.0, 14.0), &skin.ts(9.5, 600, skin.primary()));
-            c.g.text(&n.title, Rect::new(r.x + 10.0, r.y + 20.0, r.w - 20.0, 18.0), &skin.ts(11.5, 500, skin.on()));
-        }
-        let id = "dash.notif.open";
-        c.hit(id, notif, Action::SetSidebarTab(SidebarTab::Notifications));
-    } else if let Some(dino) = &data.dino {
-        let ir = Rect::new(notif.cx() - 44.0, notif.y + 38.0, 88.0, 56.0);
-        c.g.image_fit("dash.dino", dino, ir, 0.85);
-        c.g.text("No Notifications", Rect::new(notif.x, notif.y + 96.0, notif.w, 18.0), &skin.ts(10.5, 500, skin.variant()).align(HAlign::Center));
-    } else {
-        c.g.icon("notifications_off", Rect::new(notif.cx() - 20.0, notif.y + 46.0, 40.0, 40.0), 34.0, skin.variant().with_alpha(0.5));
-        c.g.text("No Notifications", Rect::new(notif.x, notif.y + 92.0, notif.w, 18.0), &skin.ts(10.5, 500, skin.variant()).align(HAlign::Center));
-    }
     let _ = ui;
+    // Six-column grid that mirrors Caelestia's Dash: weather and user on top,
+    // a narrow date-time card and the calendar underneath, resources with
+    // notifications beside them, and a tall media pill on the right edge.
+    let gap = 12.0;
+    let col_w = ((area.w - gap * 5.0) / 6.0).floor();
+    let col = |i: usize| area.x + i as f32 * (col_w + gap);
+    let span = |n: usize| col_w * n as f32 + gap * (n as f32 - 1.0);
+    let top_h = 112.0;
+    let low_y = area.y + top_h + gap;
+    let low_h = (area.bottom() - low_y).max(160.0);
+    let m = &data.metrics;
+
+    // --- Weather card (Caelestia SmallWeather, radius 42) -------------------
+    let wr = Rect::new(col(0), area.y, span(2), top_h);
+    c.card(skin, wr, skin.r(42.0), skin.card());
+    if let Some(wx) = &data.weather {
+        let ic = Rect::new(wr.x + 20.0, wr.cy() - 28.0, 56.0, 56.0);
+        c.g.icon(f::weather_icon(wx.code), ic, 46.0, skin.palette.secondary);
+        let tx = ic.right() + 12.0;
+        let tw = wr.right() - 14.0 - tx;
+        c.g.text(&data.temp(wx.temperature_c), Rect::new(tx, wr.y + 17.0, tw, 34.0), &skin.ts(28.0, 600, skin.palette.primary));
+        c.g.text(&wx.description, Rect::new(tx, wr.y + 51.0, tw, 18.0), &skin.ts(12.0, 500, skin.on()));
+        let details = format!("{} · H {}  L {}", wx.location, data.temp_short(wx.high_c), data.temp_short(wx.low_c));
+        c.g.text(&details, Rect::new(tx, wr.y + 73.0, tw, 16.0), &skin.ts(10.0, 400, skin.variant()));
+    } else {
+        c.g.text("Weather", Rect::new(wr.x + 20.0, wr.y + 18.0, 160.0, 24.0), &skin.ts(16.0, 600, skin.on()));
+        let msg = data.weather_error.clone().unwrap_or_else(|| "Weather is off or loading.".into());
+        c.g.text(&msg, Rect::new(wr.x + 20.0, wr.y + 46.0, wr.w - 40.0, 50.0), &skin.ts(11.0, 400, skin.variant()).wrap().line_height(15.0));
+    }
+
+    // --- User card (radius 28) ----------------------------------------------
+    let ur = Rect::new(col(2), area.y, span(3), top_h);
+    c.card(skin, ur, skin.r(28.0), skin.card());
+    let av = Rect::new(ur.x + 22.0, ur.cy() - 30.0, 60.0, 60.0);
+    c.g.fill_circle(av.cx(), av.cy(), 30.0, skin.palette.primary_container);
+    let initial = m.username.chars().next().unwrap_or('U').to_uppercase().to_string();
+    c.g.text(&initial, av, &skin.ts(24.0, 700, skin.palette.on_primary_container).align(HAlign::Center));
+    let ux = av.right() + 16.0;
+    c.g.text(&m.username, Rect::new(ux, ur.y + 28.0, ur.right() - ux - 126.0, 24.0), &skin.ts(16.5, 600, skin.on()));
+    c.g.text(&format!("{} · {}", m.hostname, m.os_name), Rect::new(ux, ur.y + 54.0, ur.right() - ux - 126.0, 20.0), &skin.ts(11.0, 400, skin.variant()));
+    c.g.text(&format!("Up {}", f::format_uptime(m.uptime_secs)), Rect::new(ur.right() - 118.0, ur.y + 30.0, 100.0, 18.0), &skin.ts(10.5, 600, skin.variant()).align(HAlign::Right));
+    if let Some(temp) = m.temperature_c {
+        c.g.text(&format!("{temp:.0}°C"), Rect::new(ur.right() - 118.0, ur.y + 52.0, 100.0, 18.0), &skin.ts(10.5, 500, skin.palette.tertiary).align(HAlign::Right));
+    }
+
+    // --- Media card (tall pill, radius 56) ----------------------------------
+    let mr = Rect::new(col(5), area.y, col_w, area.h);
+    c.card(skin, mr, skin.r(56.0), skin.card());
+    let media = &data.media;
+    if media.available() {
+        let art_s = 100.0;
+        let art = Rect::new(mr.cx() - art_s * 0.5, mr.y + 44.0, art_s, art_s);
+        if let Some(img) = &media.art {
+            c.g.image_cover("dash.media.art", img, art, 0.0, true, 1.0);
+        } else {
+            c.g.fill_circle(art.cx(), art.cy(), art_s * 0.5, skin.palette.primary_container);
+            c.g.icon("music_note", art, 40.0, skin.palette.on_primary_container);
+        }
+        let tw = mr.w - 20.0;
+        c.g.text(&media.title, Rect::new(mr.cx() - tw * 0.5, art.bottom() + 16.0, tw, 34.0), &skin.ts(12.5, 600, skin.on()).align(HAlign::Center).wrap().line_height(16.0));
+        c.g.text(&media.artist, Rect::new(mr.cx() - tw * 0.5, art.bottom() + 52.0, tw, 16.0), &skin.ts(10.5, 400, skin.variant()).align(HAlign::Center));
+        let prog = Rect::new(mr.x + 24.0, mr.bottom() - 84.0, mr.w - 48.0, 4.0);
+        c.g.fill_round(prog, 2.0, skin.palette.outline_variant.with_alpha(0.5));
+        let frac = media.progress().clamp(0.0, 1.0);
+        if frac > 0.0 {
+            c.g.fill_round(Rect::new(prog.x, prog.y, (prog.w * frac).max(4.0), prog.h), 2.0, skin.palette.primary);
+        }
+        let cy = mr.bottom() - 62.0;
+        let prev = Rect::new(mr.cx() - 50.0, cy, 32.0, 32.0);
+        let play = Rect::new(mr.cx() - 16.0, cy, 32.0, 32.0);
+        let next = Rect::new(mr.cx() + 18.0, cy, 32.0, 32.0);
+        c.icon_button(skin, "dash.media.prev", prev, "skip_previous", 18.0, false, Action::MediaCommand(MediaCmd::Prev));
+        c.icon_button(skin, "dash.media.play", play, if media.playing { "pause" } else { "play_arrow" }, 20.0, true, Action::MediaCommand(MediaCmd::Toggle));
+        c.icon_button(skin, "dash.media.next", next, "skip_next", 18.0, false, Action::MediaCommand(MediaCmd::Next));
+    } else {
+        c.g.icon("music_off", Rect::new(mr.cx() - 24.0, mr.cy() - 54.0, 48.0, 48.0), 40.0, skin.variant().with_alpha(0.5));
+        c.g.text("Nothing playing", Rect::new(mr.x, mr.cy() - 2.0, mr.w, 20.0), &skin.ts(11.5, 500, skin.variant()).align(HAlign::Center));
+    }
+
+    // --- Date-time card (narrow, radius 16) ---------------------------------
+    let dr = Rect::new(col(0), low_y, col_w, low_h);
+    c.card(skin, dr, skin.r(16.0), skin.card());
+    let clock = &data.clock;
+    let secs = data.config.appearance.show_seconds;
+    let h24 = data.config.appearance.clock_24h;
+    let hour_txt = if h24 { clock.time_hour(true) } else { clock.time_hour(false) };
+    let c_hr = skin.palette.secondary;
+    let c_dot = skin.palette.primary;
+    let mono = |size: f32, weight: u32, col: Color| skin.ts(size, weight, col).font(shell_renderer::FontFace::Mono).align(HAlign::Center);
+    let block_h = 124.0 + if secs { 52.0 } else { 0.0 } + if h24 { 0.0 } else { 26.0 };
+    let mut y = dr.cy() - block_h * 0.5;
+    c.g.text(&hour_txt, Rect::new(dr.x, y, dr.w, 58.0), &mono(48.0, 600, c_hr));
+    y += 46.0;
+    c.g.text("•••", Rect::new(dr.x, y, dr.w, 20.0), &skin.ts(13.0, 700, c_dot).align(HAlign::Center));
+    y += 20.0;
+    c.g.text(&clock.time_minute(), Rect::new(dr.x, y, dr.w, 58.0), &mono(48.0, 600, c_hr));
+    y += 46.0;
+    if secs {
+        c.g.text("•••", Rect::new(dr.x, y, dr.w, 20.0), &skin.ts(13.0, 700, c_dot).align(HAlign::Center));
+        y += 20.0;
+        c.g.text(&pad2(clock.second), Rect::new(dr.x, y, dr.w, 44.0), &mono(36.0, 600, c_hr));
+        y += 32.0;
+    }
+    if !h24 {
+        c.g.text(clock.ampm(), Rect::new(dr.x, y, dr.w, 26.0), &skin.ts(18.0, 700, c_dot).align(HAlign::Center));
+    }
+
+    // --- Calendar card (radius 28) ------------------------------------------
+    let cal_r = Rect::new(col(1), low_y, span(3), low_h);
+    draw_month_body(c, data, skin, cal_r, false, Some(ui));
+
+    // --- Resources card (radius 16) -----------------------------------------
+    let rr = Rect::new(col(4), low_y, col_w, 246.0);
+    c.card(skin, rr, skin.r(16.0), skin.card());
+    let perf_tab = data.config.dashboard.tabs.iter().position(|t| t == "performance").unwrap_or(2);
+    let res: [(&str, String, f32, &str, Color); 3] = [
+        ("CPU", format!("{:.0}%", m.cpu_percent), m.cpu_percent / 100.0, "speed", skin.palette.primary),
+        ("Memory", format!("{:.0}%", m.memory_percent()), m.memory_percent() / 100.0, "memory", skin.palette.tertiary),
+        ("Storage", format!("{:.0}%", m.storage_percent()), m.storage_percent() / 100.0, "hard_drive", skin.palette.secondary),
+    ];
+    for (i, (label, val, frac, icon, colr)) in res.into_iter().enumerate() {
+        let row = Rect::new(rr.x + 8.0, rr.y + 12.0 + i as f32 * 76.0, rr.w - 16.0, 68.0);
+        let id = format!("dash.res.{i}");
+        let hv = c.hover(&id);
+        if hv > 0.01 {
+            c.g.fill_round(row, 12.0, skin.palette.on_surface.with_alpha(0.06 * hv));
+        }
+        let rcx = row.x + 32.0;
+        let rcy = row.cy();
+        let rad = 23.0;
+        c.g.arc(rcx, rcy, rad, 0.0, 360.0, skin.palette.outline_variant.with_alpha(0.5), 5.5);
+        let sweep = 360.0 * frac.clamp(0.0, 1.0);
+        if sweep > 0.5 {
+            c.g.arc(rcx, rcy, rad, 0.0, sweep, colr, 5.5);
+        }
+        c.g.icon(icon, Rect::new(rcx - 11.0, rcy - 11.0, 22.0, 22.0), 19.0, colr);
+        let tx = rcx + 36.0;
+        c.g.text(&val, Rect::new(tx, row.y + 15.0, row.right() - tx - 4.0, 22.0), &skin.ts(15.5, 700, skin.on()));
+        c.g.text(label, Rect::new(tx, row.y + 37.0, row.right() - tx - 4.0, 16.0), &skin.ts(10.0, 400, skin.variant()));
+        c.hit(&id, row, Action::DashboardTab(perf_tab));
+    }
+
+    // --- Notifications card (radius 16) -------------------------------------
+    let ny = rr.bottom() + gap;
+    let nr = Rect::new(col(4), ny, col_w, (area.bottom() - ny).max(60.0));
+    c.card(skin, nr, skin.r(16.0), skin.card());
+    c.g.text("Notifications", Rect::new(nr.x + 14.0, nr.y + 12.0, nr.w - 60.0, 18.0), &skin.ts(11.5, 600, skin.on()));
+    c.hit("dash.notif.open", nr, Action::SetSidebarTab(SidebarTab::Notifications));
+    if !data.notifications.is_empty() {
+        let chip = Rect::new(nr.right() - 44.0, nr.y + 11.0, 30.0, 20.0);
+        c.chip(skin, chip, &format!("{}", data.notifications.len()), skin.primary());
+        for (i, n) in data.notifications.iter().take(2).enumerate() {
+            let r = Rect::new(nr.x + 10.0, nr.y + 38.0 + i as f32 * 48.0, nr.w - 20.0, 42.0);
+            if r.bottom() > nr.bottom() - 6.0 {
+                break;
+            }
+            c.g.fill_round(r, 12.0, skin.palette.surface_container_high.with_alpha(0.85));
+            c.g.text(&n.app, Rect::new(r.x + 10.0, r.y + 4.0, r.w - 20.0, 14.0), &skin.ts(9.0, 600, skin.palette.primary));
+            c.g.text(&n.title, Rect::new(r.x + 10.0, r.y + 19.0, r.w - 20.0, 18.0), &skin.ts(11.0, 500, skin.on()));
+        }
+    } else if let Some(dino) = &data.dino {
+        c.g.image_fit("dash.dino", dino, Rect::new(nr.cx() - 32.0, nr.y + 36.0, 64.0, 42.0), 0.85);
+        c.g.text("All up to date!", Rect::new(nr.x, nr.y + 84.0, nr.w, 18.0), &skin.ts(11.0, 600, skin.variant()).align(HAlign::Center));
+    } else {
+        c.g.icon("notifications_off", Rect::new(nr.cx() - 16.0, nr.y + 40.0, 32.0, 32.0), 28.0, skin.variant().with_alpha(0.5));
+        c.g.text("All up to date!", Rect::new(nr.x, nr.y + 80.0, nr.w, 18.0), &skin.ts(11.0, 600, skin.variant()).align(HAlign::Center));
+    }
 }
 
 fn date_has_event(data: &AppData, y: i32, m: u32, d: u32) -> bool {
@@ -243,30 +282,15 @@ fn date_has_event(data: &AppData, y: i32, m: u32, d: u32) -> bool {
     data.events.iter().any(|e| e.date == iso)
 }
 
-fn draw_month(c: &mut Canvas, data: &AppData, skin: &Skin, r: Rect, compact: bool) {
-    let ui_cal = (r, compact);
-    let _ = ui_cal;
-    // Filled by draw_month_body via a small helper struct-free approach.
-    draw_month_body(c, data, skin, r, compact, None);
-}
-
 fn draw_month_body(c: &mut Canvas, data: &AppData, skin: &Skin, r: Rect, compact: bool, ui: Option<&UiState>) {
     let (year, month) = match ui {
         Some(u) => (u.cal_year, u.cal_month),
-        None => {
-            // Use the dashboard state through a side channel: Canvas carries &UiState.
-            (c.ui.cal_year, c.ui.cal_month)
-        }
+        None => (c.ui.cal_year, c.ui.cal_month),
     };
     let sel = c.ui.cal_sel;
     let today = (data.clock.year, data.clock.month, data.clock.day);
-    let mut card = r;
-    if !compact {
-        c.card(skin, r, skin.r(22.0), skin.card());
-        card = r;
-    } else {
-        c.card(skin, r, skin.r(22.0), skin.card());
-    }
+    let card = r;
+    c.card(skin, r, skin.r(28.0), skin.card());
     let pad = 14.0;
     let head = Rect::new(card.x + pad, card.y + 12.0, card.w - pad * 2.0, 30.0);
     let prev = Rect::new(head.x, head.y, 30.0, 30.0);

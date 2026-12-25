@@ -11,7 +11,7 @@ caelestia4win (binary: CLI, Shell, UI loop, workers glue, watchdog bin)
  │   ├─ shell-core       models, config, palette, fuzzy, plugins schema, format
  │   └─ shell-settings   Nexus page catalog and search
  ├─ shell-services    background workers (apps, metrics, weather, media, notifications, clipboard, network, power, brightness)
- ├─ shell-windows     Win32 windowing, shell integration, hotkeys, tray, DWM thumbnails, audio, displays
+ ├─ shell-windows     Win32 windowing, shell integration, hotkeys, tray, DWM thumbnails, audio, displays, tiling window manager
  ├─ shell-installer   install/uninstall, shortcut, autostart, Explorer restore, watchdog
  ├─ shell-plugins     declarative plugin host
  ├─ shell-core
@@ -95,6 +95,16 @@ Persistence:
 ## Overview and thumbnails
 
 `Overview` is drawn on an opaque HWND surface so DWM thumbnails can be registered on it. The panel records a `ThumbSlot { rect, hwnd }` for each open window from `WindowInfo` (enumerated with `EnumWindows`, filtered to visible, titled, non-cloaked, non-tool windows and mapped to Windows virtual desktops with `IVirtualDesktopManager`). The shell registers `DwmRegisterThumbnail` for each slot, updates destination rectangles every frame with `DwmUpdateThumbnailProperties`, and unregisters stale thumbnails with `DwmUnregisterThumbnail` when the overview closes. Normal shell windows ask DWM for rounded corners through `DwmSetWindowAttribute(DWMWA_WINDOW_CORNER_PREFERENCE)`. Windows in other virtual desktops are moved to with `Win+Ctrl+Left/Right` injected through `SendInput`; the active desktop is read from `HKCU\...\Explorer\VirtualDesktops` and `SessionInfo\<id>\VirtualDesktops`.
+
+## Window manager (Hyprland-style)
+
+`shell-windows::tiling` gives the shell a Hyprland-like work area and tiling model. It has two parts.
+
+- **`Reservations`** registers the bar, the dock and the open sidebar as AppBars with `SHAppBarMessage` (`ABM_NEW`, `ABM_QUERYPOS`, `ABM_SETPOS`, `ABM_REMOVE`). The system then removes those strips from the monitor work area, so maximized windows shrink beside the sidebar while it is open and grow back when it closes. The strips come from `Shell::reservation_wants`; auto-hiding surfaces and game mode reserve nothing. Reservations are released on exit, in the panic hook (`tiling::emergency_release`) and by Windows when the process ends.
+- **`Tiler`** keeps normal app windows tiled in the remaining work area. It runs inside the UI loop (`Shell::tiling_step`, about every 90 ms) instead of a WinEvent hook: it enumerates top-level windows, filters them (own process, cloaked/virtual desktop, tool windows, owned dialogs, topmost, elevated, minimized/maximized, borderless fullscreen, float/ignore rules) and applies the layout with `SetWindowPos`, converting visual rectangles to outer rectangles through `DWMWA_EXTENDED_FRAME_BOUNDS`. Layouts are `dwindle` (binary split tree; split direction follows the leaf's width/height ratio), `master` (first inserted window plus a stacked column, `mfact`) and `monocle`. Each monitor has its own tree. A window dragged with the mouse becomes floating.
+- **Work area.** `Shell::tiling_areas` takes the monitor rectangle (with taskbar replacement) or the live system work area (without it), subtracts any wanted strips that the system has not already cut, and insets by `tiling.gaps_out`. `tiling.gaps_in` separates tiles. This mirrors Hyprland's `CSpace::recheckWorkArea`.
+- **Hotkeys** (`Ctrl+Alt+Shift` + arrows, H/J/K/L, V, F, Q, C) are registered in `shell-windows::hotkeys::register_tiling` when `shortcuts.enabled`, `tiling.enabled` and `tiling.hotkeys` are on. Focus and swap act on the foreground tiled window; float, maximize and close act only on the foreground app window.
+- **Limits.** A normal-privilege process cannot move elevated (Run as administrator) windows, so they stay floating. Geometry changes are instant (DWM has no per-window animation API). Tiling state is rebuilt for the current virtual desktop when the desktop changes. Rules live in `config.json` (`tiling.float_rules`, `tiling.ignore_rules`; substring match on exe file name, class or title). Nexus has a Window manager page for switches, layout, gaps, master size and status.
 
 ## Explorer, taskbar and desktop layer
 

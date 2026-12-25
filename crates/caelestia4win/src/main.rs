@@ -160,6 +160,7 @@ fn main() {
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         eprintln!("[caelestia] panic: {info}");
+        shell_windows::tiling::emergency_release();
         wshell::set_taskbar_visible(true);
         installer::restore_explorer_ui();
         installer::write_clean_exit(false);

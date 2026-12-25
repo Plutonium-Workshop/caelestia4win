@@ -201,6 +201,11 @@ pub enum Flag {
     Autostart,
     RecoveryHotkey,
     WelcomeEvent,
+    TilingEnabled,
+    TilingReserveSidebar,
+    TilingReserveBar,
+    TilingReserveDock,
+    TilingHotkeys,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -214,6 +219,7 @@ pub enum Choice {
     FontFamily,
     Scheme,
     Accent,
+    TilingLayout,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -235,6 +241,9 @@ pub enum SliderId {
     NotifyExpireMs,
     WeatherInterval,
     SlideMinutes,
+    TilingGapsIn,
+    TilingGapsOut,
+    TilingMfact,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -245,6 +254,7 @@ pub enum Action {
     TogglePanel(Panel),
     LauncherRun(launcher::LauncherResult),
     LauncherClear,
+    EmojiClear,
     LaunchApp(String),
     CopyText(String),
     ToggleFavorite(String),
@@ -428,6 +438,10 @@ pub struct AppData {
     pub emulator: bool,
     pub overview_backdrop: Option<ImageData>,
     pub overview_backdrop_key: String,
+    /// Window manager status shown in Nexus.
+    pub wm_reserved: usize,
+    pub wm_tiled: usize,
+    pub wm_floating: usize,
 }
 
 impl AppData {
@@ -483,6 +497,9 @@ impl AppData {
             emulator: false,
             overview_backdrop: None,
             overview_backdrop_key: String::new(),
+            wm_reserved: 0,
+            wm_tiled: 0,
+            wm_floating: 0,
         }
     }
 
@@ -562,6 +579,8 @@ pub struct UiState {
     pub dock_mag: Tween,
     pub wallpaper_fade: Tween,
     pub osd_tween: Tween,
+    /// True while the OSD slider handle is held, so the handle shows its value.
+    pub osd_dragging: bool,
     pub osd_kind: OsdKind,
     pub osd_visible: bool,
     pub osd_hide_at: u64,
@@ -600,6 +619,7 @@ impl Default for UiState {
             dock_mag: Tween::new(0.0),
             wallpaper_fade: Tween::new(1.0),
             osd_tween: Tween::new(0.0),
+            osd_dragging: false,
             osd_kind: OsdKind::Volume,
             osd_visible: false,
             osd_hide_at: 0,
@@ -859,19 +879,21 @@ impl<'a> Canvas<'a> {
     /// Text field. The app appends typed characters to the matching buffer.
     pub fn text_field(&mut self, skin: &Skin, id: &str, rect: Rect, text: &str, placeholder: &str, focused: bool, field: TextField, leading_icon: Option<&str>, trailing: Option<(&str, Action)>) -> bool {
         let h = self.hover(id);
-        let fill = skin.palette.surface_container_highest.with_alpha(if focused { 0.98 } else { 0.9 });
+        // Caelestia search field: a filled `surfaceContainer` pill with no border.
+        let base = skin.palette.surface_container;
+        let fill = base
+            .mix(skin.palette.surface_container_high, 0.55 * h + 0.45 * if focused { 1.0 } else { 0.0 })
+            .with_alpha((skin.alpha() * 0.96).clamp(0.55, 1.0));
         self.g.fill_round(rect, rect.h.min(48.0) * 0.5, fill);
-        let border = if focused { skin.primary() } else { skin.palette.outline_variant.with_alpha(0.35 + 0.3 * h) };
-        self.g.stroke_round(rect, rect.h.min(48.0) * 0.5, border, if focused { 2.0 } else { 1.0 });
         let mut text_x = rect.x + 16.0;
         if let Some(ic) = leading_icon {
-            let ir = Rect::new(rect.x + 12.0, rect.cy() - 11.0, 22.0, 22.0);
-            self.g.icon(ic, ir, 20.0, if focused { skin.primary() } else { skin.variant() });
+            let ir = Rect::new(rect.x + 13.0, rect.cy() - 11.0, 22.0, 22.0);
+            self.g.icon(ic, ir, 20.0, skin.variant().mix(skin.on(), 0.5 * h + 0.3 * if focused { 1.0 } else { 0.0 }));
             text_x += 28.0;
         }
         let right_pad = if trailing.is_some() { 44.0 } else { 12.0 };
         let tr = Rect::new(text_x, rect.y, (rect.right() - right_pad - text_x).max(0.0), rect.h);
-        let size = skin.tokens.f_normal;
+        let size = if rect.h >= 46.0 { skin.tokens.f_larger.min(skin.tokens.f_normal + 1.0) } else { skin.tokens.f_normal };
         if text.is_empty() {
             self.g.text(placeholder, tr, &skin.ts(size, 400, skin.variant().with_alpha(0.72)));
         } else {

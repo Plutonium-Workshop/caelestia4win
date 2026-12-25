@@ -14,6 +14,7 @@ use shell_windows::clipboard as clip;
 use shell_windows::desktop;
 use shell_windows::hotkeys::{self, *};
 use shell_windows::shell as wshell;
+use shell_windows::tiling::Dir as TileDir;
 use shell_windows::window as wutil;
 use shell_windows::{apps, system};
 use std::collections::HashSet;
@@ -28,7 +29,7 @@ enum Ev {
     MouseMove { hwnd: isize, x: i32, y: i32 },
     LDown { hwnd: isize, x: i32, y: i32 },
     LUp { hwnd: isize, x: i32, y: i32 },
-    Wheel { hwnd: isize, delta: i32 },
+    Wheel { hwnd: isize, delta: i32, x: i32, y: i32 },
     Char { ch: char },
     Key { hwnd: isize, vk: u32 },
     Activate { hwnd: isize, inactive: bool },
@@ -45,7 +46,8 @@ fn parse_msg(m: &MSG) -> Option<Ev> {
         WM_LBUTTONUP => Some(Ev::LUp { hwnd: m.hwnd.0, x: lo_x(m.lParam.0), y: lo_y(m.lParam.0) }),
         WM_MOUSEWHEEL => {
             let delta = ((m.wParam.0 >> 16) & 0xffff) as i16 as i32;
-            Some(Ev::Wheel { hwnd: m.hwnd.0, delta })
+            // `pt` holds the cursor position in screen pixels.
+            Some(Ev::Wheel { hwnd: m.hwnd.0, delta, x: m.pt.x, y: m.pt.y })
         }
         WM_CHAR => {
             let c = char::from_u32(m.wParam.0 as u32)?;
@@ -127,8 +129,24 @@ impl Shell {
             }
             self.poll_workers(now);
             self.periodic(now, &mut last_hover_check);
+            self.tiling_step(now);
             self.tick_palette(now);
             self.tick_clock_if_needed(now);
+
+            // Apply layout changes (bar/dock enable and size, position, monitor
+            // changes, dock width after window changes) while the loop runs.
+            if self.layout_dirty {
+                self.sync_layout();
+            }
+            // The launcher sheet changes height with its result count.
+            if self.panel_open(Panel::Launcher) {
+                if let Some(wi) = self.win_index(Surf::Launcher) {
+                    let want = shell_panels::launcher::launcher_height(&self.data, &self.ui);
+                    if (self.wins[wi].lh - want).abs() > 0.5 {
+                        self.position_win(Surf::Launcher);
+                    }
+                }
+            }
 
             let animating = self.ui.is_animating(now) || self.pal_dur > 0 || self.ui.wallpaper_fade.is_animating(now);
             if self.dirty || animating {
@@ -221,7 +239,7 @@ impl Shell {
             self.refresh_audio(now);
         }
         self.poll_clipboard(now);
-        if self.ui.osd_visible && now >= self.ui.osd_hide_at {
+        if self.ui.osd_visible && !self.ui.osd_dragging && now >= self.ui.osd_hide_at {
             self.ui.osd_visible = false;
             self.hide_win(Surf::Osd);
             self.dirty = true;
@@ -324,6 +342,7 @@ impl Shell {
 
     fn cleanup(&mut self) {
         hotkeys::unregister_all();
+        self.reservations.release_all();
         self.clear_thumbnails();
         if self.config_dirty_since.is_some() {
             self.save_config_now();
@@ -639,6 +658,10 @@ impl Shell {
                 self.nexus_scroll_content = sch;
                 self.nexus_scroll_view = svh;
             }
+            if surf == Surf::Sidebar {
+                self.wins[wi].scroll_content_h = sch;
+                self.wins[wi].scroll_view_h = svh;
+            }
         }
         if overview_drawn {
             self.overview_slots = overview_slots;
@@ -758,6 +781,8 @@ impl Shell {
                 self.ui.focus = None;
             }
         }
+        // The sidebar reserves a strip of the work area while it is open.
+        self.sync_reservations();
         self.dirty = true;
     }
 
@@ -800,6 +825,7 @@ impl Shell {
         } else {
             self.ui.open[p as usize].set(0.0, now, d, Easing::EmphasizedAccel);
         }
+        self.sync_reservations();
         self.dirty = true;
     }
 
@@ -887,9 +913,8 @@ impl Shell {
             let lh = 88.0;
             (lw, lh, mon.x + mon.width - (lw * s) as i32 - (14.0 * s) as i32, mon.y + (14.0 * s) as i32)
         } else {
-            let (lw, lh, cx, _) = self.panel_geometry(Surf::Osd, &mon, &cfg);
-            let _ = cx;
-            (lw, lh, mon.x + ((mon.width as f32 - lw * s) * 0.5).round() as i32, mon.y + mon.height - ((lh + 150.0) * s) as i32)
+            let (lw, lh, x, y) = self.panel_geometry(Surf::Osd, &mon, &cfg);
+            (lw, lh, x, y)
         };
         let pw = (lw * s).round().max(1.0) as i32;
         let ph = (lh * s).round().max(1.0) as i32;
@@ -938,6 +963,9 @@ impl Shell {
                     let _ = (hwnd, x, y);
                     if self.drag.is_some() {
                         self.drag = None;
+                        if self.ui.osd_dragging && self.win_index_by_hwnd(hwnd).map(|wi| self.wins[wi].surf == Surf::Osd).unwrap_or(false) {
+                            self.ui.osd_dragging = false;
+                        }
                         unsafe {
                             let _ = ReleaseCapture();
                         }
@@ -945,39 +973,90 @@ impl Shell {
                         self.dirty = true;
                     }
                 }
-                Ev::Wheel { hwnd, delta } => {
+                Ev::Wheel { hwnd, delta, x, y } => {
+                    if delta == 0 {
+                        continue;
+                    }
                     if let Some(wi) = self.win_index_by_hwnd(hwnd) {
                         let surf = self.wins[wi].surf;
                         let step = -(delta as f32 / 120.0) * 72.0;
+                        let mult = delta as f32 / 120.0;
+                        let scale = self.wins[wi].scale.max(0.1);
+                        let wr = wutil::window_rect(HWND(hwnd));
+                        let lx = (x - wr.left) as f32 / scale;
+                        let ly = (y - wr.top) as f32 / scale;
+                        let (content_h, view_h, win_lh, win_lw) = (self.wins[wi].scroll_content_h, self.wins[wi].scroll_view_h, self.wins[wi].lh, self.wins[wi].lw);
                         match surf {
                             Surf::Nexus => {
                                 let max = (self.nexus_scroll_content - self.nexus_scroll_view).max(0.0);
                                 self.ui.nexus_scroll = (self.ui.nexus_scroll + step).clamp(0.0, max);
                                 self.dirty = true;
                             }
-                            Surf::Sidebar => match self.ui.sidebar_tab {
-                                SidebarTab::Notifications => {
-                                    let total = self.data.notifications.len() as f32 * 100.0;
-                                    let view = self.wins[wi].lh - 200.0;
-                                    let max = (total - view.max(120.0)).max(0.0);
-                                    self.ui.notif_scroll = (self.ui.notif_scroll + step).clamp(0.0, max);
+                            Surf::Sidebar => {
+                                // Heights come from the last drawn frame, so the
+                                // scroll range matches the real card sizes.
+                                if view_h > 0.0 {
+                                    let max = (content_h - view_h).max(0.0);
+                                    match self.ui.sidebar_tab {
+                                        SidebarTab::Notifications => self.ui.notif_scroll = (self.ui.notif_scroll + step).clamp(0.0, max),
+                                        SidebarTab::Clipboard => self.ui.clip_scroll = (self.ui.clip_scroll + step).clamp(0.0, max),
+                                        SidebarTab::Controls => {}
+                                    }
                                     self.dirty = true;
                                 }
-                                SidebarTab::Clipboard => {
-                                    let total = self.data.clipboard.len() as f32 * 110.0;
-                                    let view = self.wins[wi].lh - 230.0;
-                                    let max = (total - view.max(120.0)).max(0.0);
-                                    self.ui.clip_scroll = (self.ui.clip_scroll + step).clamp(0.0, max);
+                            }
+                            Surf::Dashboard => {
+                                // Wheel over the tab bar switches tabs (Caelestia Tabs).
+                                let n = self.data.config.dashboard.tabs.len();
+                                if n > 1 && ly <= 66.0 {
+                                    let cur = self.ui.dashboard_tab.min(n - 1);
+                                    let next = if delta < 0 { (cur + 1).min(n - 1) } else { cur.saturating_sub(1) };
+                                    if next != cur {
+                                        self.ui.dashboard_tab = next;
+                                        if self.data.config.dashboard.tabs.get(next).map(|s| s == "notes").unwrap_or(false) {
+                                            self.ensure_note_selected();
+                                        }
+                                        self.dirty = true;
+                                    }
+                                }
+                            }
+                            Surf::Osd => match self.ui.osd_kind.clone() {
+                                OsdKind::Brightness => {
+                                    let v = (self.data.brightness + mult * 5.0).clamp(15.0, 100.0);
+                                    self.apply_slider(SliderId::Brightness, v, now);
+                                }
+                                OsdKind::Volume => {
+                                    let info = self.audio.step_volume(mult * 0.05);
+                                    self.data.audio = info;
+                                    self.show_osd_slider(OsdKind::Volume, now);
                                     self.dirty = true;
                                 }
-                                _ => {}
+                                OsdKind::Notification(_) => {}
                             },
+                            Surf::Bar(_) => {
+                                // Caelestia scroll actions: top half = volume,
+                                // bottom half = brightness (left/right halves
+                                // for a horizontal bar).
+                                let vertical = matches!(self.data.config.bar.position, BarPosition::Left | BarPosition::Right);
+                                let first_half = if vertical { ly < win_lh * 0.5 } else { lx < win_lw * 0.5 };
+                                if first_half {
+                                    let info = self.audio.step_volume(mult * 0.05);
+                                    self.data.audio = info;
+                                    self.show_osd_slider(OsdKind::Volume, now);
+                                } else {
+                                    let v = (self.data.brightness + mult * 5.0).clamp(15.0, 100.0);
+                                    self.apply_slider(SliderId::Brightness, v, now);
+                                }
+                                self.dirty = true;
+                            }
                             _ => {}
                         }
                     }
                 }
                 Ev::Char { ch } => {
-                    if ch >= ' ' || ch == '\t' {
+                    // Only printable characters: Tab (selection), Enter and
+                    // Backspace arrive as keys and must not edit the text.
+                    if ch >= ' ' {
                         self.on_char(ch, now);
                     }
                 }
@@ -1045,6 +1124,11 @@ impl Shell {
                 let rect = hit.rect;
                 let v = slider_value_at(rect, lx, ly, min, max);
                 let _ = value;
+                if surf == Surf::Osd {
+                    // Show the numeric value on the handle while it is held.
+                    self.ui.osd_dragging = true;
+                    self.ui.osd_hide_at = now + self.data.config.osd.hide_delay_ms.max(800);
+                }
                 self.drag = Some(Drag { kind: DragKind::Slider { sid: id, min, max, rect }, hwnd });
                 unsafe {
                     SetCapture(HWND(hwnd));
@@ -1135,6 +1219,7 @@ impl Shell {
             }
             TextField::EmojiSearch => {
                 self.ui.emoji_search.push(ch);
+                self.ui.emoji_picked = None;
             }
             TextField::WeatherLocation => {
                 self.ui.weather_buf.push(ch);
@@ -1167,6 +1252,7 @@ impl Shell {
             }
             TextField::EmojiSearch => {
                 self.ui.emoji_search.pop();
+                self.ui.emoji_picked = None;
             }
             TextField::WeatherLocation => {
                 self.ui.weather_buf.pop();
@@ -1283,6 +1369,27 @@ impl Shell {
                 self.save_config_now();
                 installer::write_clean_exit(true);
                 self.exit_requested = true;
+            }
+            HK_TILE_FOCUS_LEFT => self.tiler.focus_dir(TileDir::Left),
+            HK_TILE_FOCUS_RIGHT => self.tiler.focus_dir(TileDir::Right),
+            HK_TILE_FOCUS_UP => self.tiler.focus_dir(TileDir::Up),
+            HK_TILE_FOCUS_DOWN => self.tiler.focus_dir(TileDir::Down),
+            HK_TILE_SWAP_LEFT => self.tiler.swap_dir(TileDir::Left),
+            HK_TILE_SWAP_RIGHT => self.tiler.swap_dir(TileDir::Right),
+            HK_TILE_SWAP_UP => self.tiler.swap_dir(TileDir::Up),
+            HK_TILE_SWAP_DOWN => self.tiler.swap_dir(TileDir::Down),
+            HK_TILE_FLOAT => self.tiler.toggle_float_focused(),
+            HK_TILE_FULLSCREEN => self.tiler.toggle_fullscreen_focused(),
+            HK_TILE_CLOSE => self.tiler.close_focused(),
+            HK_TILE_LAYOUT => {
+                let next = match self.data.config.tiling.layout {
+                    TilingLayout::Dwindle => TilingLayout::Master,
+                    TilingLayout::Master => TilingLayout::Monocle,
+                    TilingLayout::Monocle => TilingLayout::Dwindle,
+                };
+                self.data.config.tiling.layout = next;
+                self.schedule_save(now);
+                self.dirty = true;
             }
             _ if id >= HK_CUSTOM_BASE && id < HK_CUSTOM_BASE + 10 => {
                 let idx = (id - HK_CUSTOM_BASE) as usize;
@@ -1422,6 +1529,12 @@ impl Shell {
                 self.ui.launcher_query.clear();
                 self.ui.launcher_sel = 0;
                 self.ui.focus = Some(TextField::Launcher);
+                self.dirty = true;
+            }
+            Action::EmojiClear => {
+                self.ui.emoji_search.clear();
+                self.ui.emoji_picked = None;
+                self.ui.focus = Some(TextField::EmojiSearch);
                 self.dirty = true;
             }
             Action::LaunchApp(id) => {
@@ -2229,6 +2342,17 @@ impl Shell {
                 hotkeys = true;
             }
             Flag::WelcomeEvent => cfg.integrations.show_welcome_event = val,
+            Flag::TilingEnabled => {
+                cfg.tiling.enabled = val;
+                hotkeys = true;
+            }
+            Flag::TilingReserveSidebar => cfg.tiling.reserve_sidebar = val,
+            Flag::TilingReserveBar => cfg.tiling.reserve_bar = val,
+            Flag::TilingReserveDock => cfg.tiling.reserve_dock = val,
+            Flag::TilingHotkeys => {
+                cfg.tiling.hotkeys = val;
+                hotkeys = true;
+            }
         }
         if matches!(
             flag,
@@ -2239,6 +2363,10 @@ impl Shell {
                 | Flag::GameMode
                 | Flag::SidebarEnabled
                 | Flag::ReplaceTaskbar
+                | Flag::TilingEnabled
+                | Flag::TilingReserveSidebar
+                | Flag::TilingReserveBar
+                | Flag::TilingReserveDock
         ) {
             layout = true;
         }
@@ -2307,6 +2435,7 @@ impl Shell {
                 weather = true;
             }
             Choice::FontFamily => cfg.appearance.font_family = val,
+            Choice::TilingLayout => cfg.tiling.layout = TilingLayout::from_id(&val),
             Choice::Scheme | Choice::Accent => {}
         }
         self.data.config = cfg;
@@ -2392,6 +2521,9 @@ impl Shell {
                     SliderId::NotifyExpireMs => cfg.notifications.expire_ms = (value.round() as u64).clamp(1500, 15000),
                     SliderId::WeatherInterval => cfg.weather.interval_minutes = value.round().clamp(5.0, 240.0) as u64,
                     SliderId::SlideMinutes => cfg.wallpaper.slideshow_minutes = value.round().clamp(5.0, 240.0) as u64,
+                    SliderId::TilingGapsIn => cfg.tiling.gaps_in = value.clamp(0.0, 24.0),
+                    SliderId::TilingGapsOut => cfg.tiling.gaps_out = value.clamp(0.0, 40.0),
+                    SliderId::TilingMfact => cfg.tiling.mfact = value.clamp(0.25, 0.8),
                     _ => {}
                 }
                 self.data.config = cfg;

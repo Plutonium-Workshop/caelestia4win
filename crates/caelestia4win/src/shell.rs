@@ -16,12 +16,14 @@ use shell_windows::desktop;
 use shell_windows::display;
 use shell_windows::hotkeys::{self, *};
 use shell_windows::shell as wshell;
+use shell_windows::tiling::{self, MonitorArea, PhysRect, Reservations, Tiler};
 use shell_windows::window as wutil;
 use shell_windows::system;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -77,6 +79,10 @@ pub struct Win {
     pub lw: f32,
     pub lh: f32,
     pub hits: Vec<Hit>,
+    /// Scrollable content and viewport heights reported by the last frame
+    /// (Nexus and Sidebar), used to clamp wheel scrolling.
+    pub scroll_content_h: f32,
+    pub scroll_view_h: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -157,6 +163,9 @@ pub struct Shell {
     pub after_recovery: bool,
     pub exit_requested: bool,
     pub last_sig: String,
+    pub reservations: Reservations,
+    pub tiler: Tiler,
+    pub last_tiler_tick: u64,
 }
 
 pub fn now_ms() -> u64 {
@@ -425,6 +434,9 @@ impl Shell {
             after_recovery,
             exit_requested: false,
             last_sig: String::new(),
+            reservations: Reservations::default(),
+            tiler: Tiler::new(),
+            last_tiler_tick: 0,
         };
         sh.sync_plugins();
         sh.start_services();
@@ -713,6 +725,11 @@ impl Shell {
                 }
             }
         }
+        if cfg.shortcuts.enabled && cfg.tiling.enabled && cfg.tiling.hotkeys {
+            for id in hotkeys::register_tiling() {
+                ids.push(id);
+            }
+        }
         self.data.hotkeys_active = ids.len();
         self.hotkey_ids = ids;
     }
@@ -732,6 +749,124 @@ impl Shell {
             }
         }
         self.layout_dirty = true;
+    }
+
+    // ---------------------------------------------------------------------
+    // Work area reservation and tiling window manager
+    // ---------------------------------------------------------------------
+
+    /// Edge strips the shell wants the system and the tiler to keep clear:
+    /// the bar, the dock and the sidebar while it is open. Auto-hiding
+    /// surfaces reserve nothing, and game mode clears every strip.
+    pub fn reservation_wants(&self) -> Vec<tiling::Reservation> {
+        let cfg = &self.data.config;
+        let mut out = Vec::new();
+        if cfg.power.game_mode {
+            return out;
+        }
+        for m in &self.data.monitors {
+            let s = m.scale.max(0.5);
+            if cfg.bar.enabled && cfg.tiling.reserve_bar && !cfg.bar.auto_hide {
+                if let Some(wi) = self.win_index(Surf::Bar(m.index)) {
+                    let margin = cfg.bar.margin.clamp(0.0, 40.0);
+                    let thick = ((58.0 + margin * 2.0) * s).round() as i32;
+                    let (edge, rect) = match cfg.bar.position {
+                        BarPosition::Left => (tiling::Edge::Left, RECT { left: m.x, top: m.y, right: m.x + thick, bottom: m.y + m.height }),
+                        BarPosition::Right => (tiling::Edge::Right, RECT { left: m.x + m.width - thick, top: m.y, right: m.x + m.width, bottom: m.y + m.height }),
+                        BarPosition::Top => (tiling::Edge::Top, RECT { left: m.x, top: m.y, right: m.x + m.width, bottom: m.y + thick }),
+                        BarPosition::Bottom => (tiling::Edge::Bottom, RECT { left: m.x, top: m.y + m.height - thick, right: m.x + m.width, bottom: m.y + m.height }),
+                    };
+                    out.push(tiling::Reservation { hwnd: self.wins[wi].hwnd.0, edge, rect, monitor: m.hmonitor });
+                }
+            }
+            if cfg.dock.enabled && cfg.tiling.reserve_dock && !cfg.dock.auto_hide {
+                if let Some(wi) = self.win_index(Surf::Dock(m.index)) {
+                    let thick = (92.0 * s).round() as i32;
+                    let rect = RECT { left: m.x, top: m.y + m.height - thick, right: m.x + m.width, bottom: m.y + m.height };
+                    out.push(tiling::Reservation { hwnd: self.wins[wi].hwnd.0, edge: tiling::Edge::Bottom, rect, monitor: m.hmonitor });
+                }
+            }
+        }
+        if cfg.sidebar.enabled && cfg.tiling.reserve_sidebar && self.panel_open(Panel::Sidebar) {
+            let m = self.primary_monitor();
+            if let Some(wi) = self.win_index(Surf::Sidebar) {
+                let s = m.scale.max(0.5);
+                let lw = cfg.sidebar.width.clamp(360.0, 560.0);
+                let thick = ((lw + 20.0) * s).round() as i32;
+                let rect = RECT { left: m.x + m.width - thick, top: m.y, right: m.x + m.width, bottom: m.y + m.height };
+                out.push(tiling::Reservation { hwnd: self.wins[wi].hwnd.0, edge: tiling::Edge::Right, rect, monitor: m.hmonitor });
+            }
+        }
+        out
+    }
+
+    /// Applies the current reservation wants as AppBars.
+    pub fn sync_reservations(&mut self) {
+        let wants = self.reservation_wants();
+        self.reservations.apply(&wants);
+        self.data.wm_reserved = self.reservations.active_count();
+    }
+
+    /// Per-monitor rectangles the tiler may use: the work area after the shell
+    /// strips and the outer gaps are removed.
+    pub fn tiling_areas(&self) -> Vec<MonitorArea> {
+        let cfg = &self.data.config;
+        let wants = self.reservation_wants();
+        let mut out = Vec::new();
+        for m in &self.data.monitors {
+            let s = m.scale.max(0.5);
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if !unsafe { GetMonitorInfoW(HMONITOR(m.hmonitor), &mut mi as *mut MONITORINFO) }.as_bool() {
+                continue;
+            }
+            // With taskbar replacement the monitor rect is the base. Otherwise
+            // the system work area already excludes the Windows taskbar (and
+            // possibly our AppBars, which subtract_strip then leaves alone).
+            let mut work = if cfg.integrations.replace_taskbar {
+                PhysRect::new(m.x, m.y, m.width, m.height)
+            } else {
+                PhysRect::from_rect(&mi.rcWork)
+            };
+            for w in wants.iter().filter(|w| w.monitor == m.hmonitor) {
+                tiling::subtract_strip(&mut work, w.edge, &w.rect);
+            }
+            let g = (cfg.tiling.gaps_out.clamp(0.0, 40.0) * s).round() as i32;
+            let work = PhysRect::new(work.x + g, work.y + g, (work.w - 2 * g).max(40), (work.h - 2 * g).max(40));
+            out.push(MonitorArea {
+                hmon: m.hmonitor,
+                rect: PhysRect::new(m.x, m.y, m.width, m.height),
+                work,
+                scale: s,
+            });
+        }
+        out
+    }
+
+    /// Polling step of the tiler, called from the UI loop about every 90 ms.
+    pub fn tiling_step(&mut self, now: u64) {
+        if now.saturating_sub(self.last_tiler_tick) < 90 {
+            return;
+        }
+        self.last_tiler_tick = now;
+        let cfg = self.data.config.clone();
+        let (tiled, floating) = if !cfg.tiling.enabled || cfg.power.game_mode {
+            self.tiler.deactivate();
+            (0, 0)
+        } else {
+            let areas = self.tiling_areas();
+            let interactive = self.drag.is_some();
+            self.tiler.tick(&cfg.tiling, &areas, interactive);
+            (self.tiler.tiled_count(), self.tiler.floating_count())
+        };
+        let reserved = self.reservations.active_count();
+        if (self.data.wm_tiled, self.data.wm_floating, self.data.wm_reserved) != (tiled, floating, reserved) {
+            self.data.wm_tiled = tiled;
+            self.data.wm_floating = floating;
+            self.data.wm_reserved = reserved;
+            if self.panel_open(Panel::Nexus) {
+                self.dirty = true;
+            }
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -776,7 +911,7 @@ impl Shell {
         } else {
             self.graphics.create_hwnd_surface(hwnd, pw.max(1) as u32, ph.max(1) as u32, scale)?
         };
-        Ok(Win { surf, hwnd, gfx, scale, lw: pw as f32 / scale.max(0.1), lh: ph as f32 / scale.max(0.1), hits: Vec::new() })
+        Ok(Win { surf, hwnd, gfx, scale, lw: pw as f32 / scale.max(0.1), lh: ph as f32 / scale.max(0.1), hits: Vec::new(), scroll_content_h: 0.0, scroll_view_h: 0.0 })
     }
 
     /// Logical size and physical position of each panel on the primary monitor.
@@ -786,8 +921,16 @@ impl Shell {
         let cy = |lh: f32| mon.y + ((mon.height as f32 - lh * s) * 0.5).round() as i32;
         match surf {
             Surf::Launcher => {
-                let (lw, lh) = (shell_panels::launcher::LAUNCHER_W, shell_panels::launcher::LAUNCHER_H);
-                (lw, lh, cx(lw), cy(lh) - (18.0 * s) as i32)
+                // Bottom-anchored sheet above the dock; its height follows the
+                // number of results, like Caelestia's launcher.
+                let lw = shell_panels::launcher::LAUNCHER_W;
+                let lh = shell_panels::launcher::launcher_height(&self.data, &self.ui);
+                let gap = if cfg.dock.enabled && !cfg.power.game_mode {
+                    shell_panels::launcher::LAUNCHER_BOTTOM_GAP
+                } else {
+                    24.0
+                };
+                (lw, lh, cx(lw), mon.y + mon.height - ((lh + gap) * s) as i32)
             }
             Surf::Dashboard => {
                 let (lw, lh) = (shell_panels::dashboard::DASH_W, shell_panels::dashboard::DASH_H);
@@ -809,8 +952,9 @@ impl Shell {
                 (lw, lh, mon.x, mon.y)
             }
             Surf::Session => {
-                let (lw, lh) = (372.0, 396.0);
-                (lw, lh, cx(lw), cy(lh))
+                // Right screen edge column, vertically centred.
+                let (lw, lh) = (shell_panels::session::SESSION_W, shell_panels::session::SESSION_H);
+                (lw, lh, mon.x + mon.width - ((lw + shell_panels::session::SESSION_EDGE_GAP) * s) as i32, cy(lh))
             }
             Surf::Nexus => {
                 let lw = cfg.nexus.width.min(mon.width as f32 / s - 32.0).max(880.0);
@@ -822,9 +966,8 @@ impl Shell {
                 (lw, lh, cx(lw), cy(lh) - (20.0 * s) as i32)
             }
             Surf::Osd => {
-                let lw = 60.0;
-                let lh = 250.0;
-                (lw, lh, cx(lw), mon.y + mon.height - ((lh + 150.0) * s) as i32)
+                let (lw, lh) = (shell_panels::osd::OSD_W, shell_panels::osd::OSD_H);
+                (lw, lh, cx(lw), mon.y + mon.height - ((lh + shell_panels::osd::OSD_BOTTOM_GAP) * s) as i32)
             }
             Surf::Lock => (mon.width as f32 / s, mon.height as f32 / s, mon.x, mon.y),
             _ => (1.0, 1.0, mon.x, mon.y),
@@ -1032,6 +1175,7 @@ impl Shell {
                 _ => {}
             }
         }
+        self.sync_reservations();
         self.layout_dirty = false;
         self.dirty = true;
     }

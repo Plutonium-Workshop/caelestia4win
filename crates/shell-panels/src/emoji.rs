@@ -21,14 +21,13 @@ pub fn draw_emoji(c: &mut Canvas, data: &AppData, ui: &UiState) {
         focused,
         TextField::EmojiSearch,
         Some("search"),
-        if ui.emoji_search.is_empty() { None } else { Some(("close", Action::None)) },
+        if ui.emoji_search.is_empty() { None } else { Some(("close", Action::EmojiClear)) },
     );
     let results = shell_core::emoji::search(&ui.emoji_search);
-    let grid = Rect::new(20.0, 116.0, w - 40.0, h - 140.0);
+    let grid = Rect::new(20.0, 116.0, w - 40.0, h - 164.0);
     if results.is_empty() {
         c.g.icon("search_off", Rect::new(grid.cx() - 22.0, grid.y + 60.0, 44.0, 44.0), 40.0, skin.variant().with_alpha(0.6));
         c.g.text("No emoji found", Rect::new(grid.x, grid.y + 112.0, grid.w, 22.0), &skin.ts(13.0, 500, skin.variant()).align(HAlign::Center));
-        return;
     }
     let cols = 8usize;
     let cell = (grid.w / cols as f32).min(48.0);
@@ -47,12 +46,16 @@ pub fn draw_emoji(c: &mut Canvas, data: &AppData, ui: &UiState) {
         c.g.text(e.glyph, r, &skin.ts(24.0, 400, skin.on()).font(shell_renderer::FontFace::Emoji).align(HAlign::Center));
         c.hit(&id, r, Action::CopyText(e.glyph.to_string()));
     }
-    if results.len() > 6 {
+    // Footer: confirmation after a copy, otherwise a short usage hint.
+    let footer = if ui.emoji_picked.is_some() {
+        Some("Copied to clipboard".to_string())
+    } else if !results.is_empty() {
         let first = results[0];
-        let mut line = format!("Click an emoji to copy it — try searching \"{}\"", first.keywords.split(',').next().unwrap_or("smile").trim());
-        if ui.emoji_picked.is_some() {
-            line = "Copied to clipboard".into();
-        }
-        c.g.text(&line, Rect::new(20.0, h - 26.0, w - 40.0, 16.0), &skin.ts(10.5, 400, skin.variant()).align(HAlign::Center));
+        Some(format!("Click an emoji to copy it — try searching \"{}\"", first.keywords.split(',').next().unwrap_or("smile").trim()))
+    } else {
+        None
+    };
+    if let Some(line) = footer {
+        c.g.text(&line, Rect::new(20.0, h - 36.0, w - 40.0, 18.0), &skin.ts(10.5, 400, skin.variant()).align(HAlign::Center));
     }
 }

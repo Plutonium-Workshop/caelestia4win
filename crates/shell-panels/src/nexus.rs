@@ -687,6 +687,41 @@ fn draw_page(c: &mut Canvas, skin: &Skin, data: &AppData, ui: &UiState, page: &s
             c.pill_button(skin, "db.open", b, "Open dashboard", Some("space_dashboard"), true, Action::OpenPanel(Panel::Dashboard));
             *y += 48.0;
         }
+        "tiling" => {
+            section(c, skin, x, w, y, "Hyprland-style window manager");
+            toggle_row(c, skin, x, w, y, "wm.enabled", "Tile app windows", "Lay out normal app windows in the free work area, like Hyprland. Maximized, minimized, topmost, elevated and borderless fullscreen windows are left alone.", cfg.tiling.enabled, Action::SetFlag(Flag::TilingEnabled, !cfg.tiling.enabled));
+            let layouts: Vec<(String, bool, Action)> = shell_core::config::TilingLayout::ALL
+                .iter()
+                .map(|l| (l.label().to_string(), cfg.tiling.layout == *l, Action::SetChoice(Choice::TilingLayout, l.id().into())))
+                .collect();
+            chips(c, skin, x, w, y, "Layout", "wm.layout", &layouts);
+            slider_row(c, skin, x, w, y, "wm.gap_in", "Inner gap", "Space between tiled windows.", SliderId::TilingGapsIn, cfg.tiling.gaps_in, 0.0, 24.0, &format!("{:.0} px", cfg.tiling.gaps_in));
+            slider_row(c, skin, x, w, y, "wm.gap_out", "Outer gap", "Space between the work area and the screen edges or reserved strips.", SliderId::TilingGapsOut, cfg.tiling.gaps_out, 0.0, 40.0, &format!("{:.0} px", cfg.tiling.gaps_out));
+            slider_row(c, skin, x, w, y, "wm.mfact", "Master size", "Share of the work area used by the master column in the Master layout.", SliderId::TilingMfact, cfg.tiling.mfact, 0.25, 0.8, &format!("{:.2}", cfg.tiling.mfact));
+            section(c, skin, x, w, y, "Reserved space");
+            toggle_row(c, skin, x, w, y, "wm.res.side", "Reserve space for the sidebar", "While the sidebar is open, the work area shrinks and tiled and maximized windows move beside it instead of sitting under it.", cfg.tiling.reserve_sidebar, Action::SetFlag(Flag::TilingReserveSidebar, !cfg.tiling.reserve_sidebar));
+            toggle_row(c, skin, x, w, y, "wm.res.bar", "Reserve space for the bar", "Keep the work area clear of the bar. Not used while the bar auto-hides.", cfg.tiling.reserve_bar, Action::SetFlag(Flag::TilingReserveBar, !cfg.tiling.reserve_bar));
+            toggle_row(c, skin, x, w, y, "wm.res.dock", "Reserve space for the dock", "Keep the work area clear of the dock. Not used while the dock auto-hides.", cfg.tiling.reserve_dock, Action::SetFlag(Flag::TilingReserveDock, !cfg.tiling.reserve_dock));
+            section(c, skin, x, w, y, "Hotkeys & rules");
+            toggle_row(c, skin, x, w, y, "wm.hotkeys", "Window manager hotkeys", "Register the tiling hotkeys while tiling is on and hotkeys are enabled.", cfg.tiling.hotkeys, Action::SetFlag(Flag::TilingHotkeys, !cfg.tiling.hotkeys));
+            info_card(c, skin, x, w, y, "Window manager hotkeys", "keyboard", &[
+                ("Ctrl+Alt+Shift+Arrows", "Focus window in direction".into()),
+                ("Ctrl+Alt+Shift+H/J/K/L", "Swap window left / down / up / right".into()),
+                ("Ctrl+Alt+Shift+V", "Toggle floating".into()),
+                ("Ctrl+Alt+Shift+F", "Maximize / restore".into()),
+                ("Ctrl+Alt+Shift+Q", "Close focused window".into()),
+                ("Ctrl+Alt+Shift+C", "Cycle layout".into()),
+            ]);
+            note(c, skin, x, w, y, "info", "Rules live in config.json under tiling.float_rules and tiling.ignore_rules. A rule is a text that appears in the app file name, window class or window title. Windows run as administrator cannot be moved by a normal process, so they stay floating. Drag a tiled window with the mouse to make it float.", skin.primary());
+            section(c, skin, x, w, y, "Current state");
+            info_card(c, skin, x, w, y, "Tiler status", "grid_view", &[
+                ("Tiling", if cfg.tiling.enabled { "On".into() } else { "Off".into() }),
+                ("Layout", cfg.tiling.layout.label().into()),
+                ("Reserved strips", format!("{} active", data.wm_reserved)),
+                ("Tiled windows", format!("{}", data.wm_tiled)),
+                ("Floating", format!("{}", data.wm_floating)),
+            ]);
+        }
         "notifications" => {
             section(c, skin, x, w, y, "Notifications");
             toggle_row(c, skin, x, w, y, "nt.dnd", "Do Not Disturb", "Silence toast popups. Notifications are still recorded in the sidebar.", cfg.notifications.dnd, Action::SetFlag(Flag::NotificationsDnd, !cfg.notifications.dnd));
